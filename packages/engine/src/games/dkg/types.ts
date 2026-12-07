@@ -138,6 +138,8 @@ export interface DkgPlayer {
   qingPending: boolean;
   /** 请胡亮出的那张牌（公开信息），无则 null */
   qingTile: Tile | null;
+  /** 最近一次杠分在 receipts 中的下标（呼叫转移用） */
+  lastReceipt: number | null;
 }
 
 export type DkgPhase = 'bao' | 'play' | 'roundOver' | 'matchOver';

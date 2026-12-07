@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dkg as dk, dkgGame as def, mj } from '../src';
+import { Rng, dkg as dk, dkgGame as def, mj } from '../src';
 
 function setup(players: number, seed = 7, options = def.defaultOptions) {
   return def.setup({
@@ -294,5 +294,282 @@ describe('dkg 向听（本地实现，3 面子口径）', () => {
     expect(dk.dkgShanten(counts('123s456s789s11p'), 0)).toBe(-1);
     expect(dk.dkgShanten(counts('123s456s789s1p'), 0)).toBe(0);
     expect(dk.dkgShanten(counts('147s258p369p1p'), 0)).toBeGreaterThanOrEqual(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 对局流程
+
+const players = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({ name: `P${i + 1}`, isBot: true }));
+
+function dkgPlayer(
+  spec: string,
+  opts: { melds?: dk.DkgMeld[]; won?: dk.DkgWin | null; declared?: boolean } = {},
+): dk.DkgPlayer {
+  const p = dk.emptyPlayer();
+  p.hand = spec ? new Pool().tiles(spec) : [];
+  p.melds = opts.melds ?? [];
+  p.won = opts.won ?? null;
+  p.declared = !!opts.declared;
+  return p;
+}
+
+function fakeWin(seat: number, group = 1): dk.DkgWin {
+  return {
+    seat,
+    group,
+    selfDrawn: true,
+    tile: new Pool().tiles('1p')[0],
+    from: null,
+    viaQing: false,
+    fromQing: false,
+    score: { skeleton: 'standard', items: [], fanRaw: 0, fanCharged: 0, points: 0 },
+  };
+}
+
+function craft(
+  hands: (string | dk.DkgPlayer)[],
+  opts: Partial<dk.DkgOptions> = {},
+  dealer = 0,
+): dk.DkgState {
+  const s = def.setup({
+    players: players(hands.length),
+    options: { ...def.defaultOptions, ...opts },
+    seed: 11,
+  });
+  s.players = hands.map((h) => (typeof h === 'string' ? dkgPlayer(h) : h));
+  s.wall = [];
+  s.ledger = [];
+  s.receipts = [];
+  s.scores = hands.map(() => 0);
+  s.ready = hands.map(() => false);
+  s.phase = 'play';
+  s.dealer = dealer;
+  s.turn = dealer;
+  s.drawnThisTurn = null;
+  s.dihuChance = false;
+  s.window = null;
+  s.lastDiscard = null;
+  s.discards = 0;
+  s.claimsOrKongs = 0;
+  s.groups = 0;
+  s.firstGroup = null;
+  s.result = null;
+  s.history = [];
+  s.events = [];
+  s.eventSeq = 0;
+  return s;
+}
+
+const tile = (spec: string) => new Pool().tiles(spec)[0];
+
+describe('dkg 流局查叫', () => {
+  it('未听牌者按听牌者的最小番赔付', () => {
+    // 0 号位听 2p / 5p：胡 5p 时 456s 成名副其实的硬卡（1 番），胡 2p 只有 0 番 → 取最小 0 番
+    const s = craft(['456s789s55p34p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    const { ting, notReady } = dk._settle(s);
+    expect(ting).toHaveLength(1);
+    expect(ting[0].seat).toBe(0);
+    expect(ting[0].fan).toBe(0);
+    expect(notReady).toEqual([1, 2, 3]);
+    const chajiao = s.ledger.filter((e) => e.clause === 'tax.chajiao');
+    expect(chajiao).toHaveLength(3);
+    for (const e of chajiao) {
+      expect(e.to).toBe(0);
+      expect(e.amount).toBe(1); // 2^0：最小番 0 番
+    }
+  });
+
+  it('已胡离桌者不参与查叫', () => {
+    const s = craft([
+      '456s789s55p34p',
+      dkgPlayer('123s456s789s1p', { won: fakeWin(1) }),
+      '147s258p369p1p',
+    ]);
+    dk._settle(s);
+    expect(s.ledger.length).toBeGreaterThan(0);
+    for (const e of s.ledger) {
+      expect(e.from).not.toBe(1);
+      expect(e.to).not.toBe(1);
+    }
+  });
+
+  it('5 对参与查叫但不算听牌，按无叫赔付', () => {
+    const s = craft(['11s22s44s55s77s', '123s456s789s1p', '147s258p369p1p']);
+    const { ting, notReady } = dk._settle(s);
+    expect(ting.map((t) => t.seat)).toEqual([1]);
+    expect(notReady).toContain(0);
+    const paid = s.ledger.filter((e) => e.clause === 'tax.chajiao' && e.from === 0);
+    expect(paid).toHaveLength(1);
+  });
+
+  it('晒太阳：未胡 + 无叫 + 至少一杠，赔其他未胡者各 3 番', () => {
+    const kongMeld: dk.DkgMeld = {
+      type: 'kong',
+      kongType: 'an',
+      kind: kind('1s'),
+      tiles: new Pool().tiles('1111s'),
+      from: null,
+    };
+    const s = craft([
+      dkgPlayer('147s258p369p1p', { melds: [kongMeld] }),
+      '147s258p369p1p',
+      '147s258p369p1p',
+    ]);
+    const { notReady } = dk._settle(s);
+    expect(notReady).toContain(0);
+    const sunshine = s.ledger.filter((e) => e.clause === 'tax.sunshine');
+    expect(sunshine.filter((e) => e.from === 0)).toHaveLength(2);
+    for (const e of sunshine) expect(e.amount).toBe(8); // 2^3
+  });
+});
+
+describe('dkg 杠分与呼叫转移', () => {
+  it('杠分恒为 1；杠上炮时杠分转给胡牌者', () => {
+    const s = craft(['123s456s789s2p', '123s456s789s1p', '147s258p369p1p', '147s258p369p1p']);
+    s.players[0].hand = new Pool().tiles('123s456s789s2p');
+    dk._payKong(s, 1, 'an', null);
+    const kongEntries = s.ledger.filter((e) => e.clause === 'kong.an');
+    expect(kongEntries).toHaveLength(3); // 其余三家各付 1
+    for (const e of kongEntries) {
+      expect(e.amount).toBe(1);
+      expect(e.to).toBe(1);
+    }
+    expect(s.players[1].afterKong).toBe(true);
+
+    const riverTile = new Pool().tiles('2p')[0];
+    dk._ronWins(s, [0], 1, riverTile, { robbing: false, afterKong: true });
+    const win = s.players[0].won!;
+    expect(win.score.items.map((i) => i.id)).toContain('gangshangpao');
+    const transfer = s.ledger.filter((e) => e.clause === 'pay.hujiao_zhuanyi');
+    expect(transfer).toHaveLength(1);
+    expect(transfer[0].from).toBe(1);
+    expect(transfer[0].to).toBe(0);
+    expect(transfer[0].amount).toBe(3); // 本次杠收 3 分，全部转给胡牌者
+    expect(s.ledger.reduce((a, e) => a + e.amount, 0)).toBeGreaterThan(0);
+    const deltas = dk.deltasOf(s.ledger, s.players.length);
+    expect(deltas.reduce((a, b) => a + b, 0)).toBe(0);
+  });
+});
+
+describe('dkg 一炮多响与庄家轮转', () => {
+  it('一炮多响：点炮者付所有胡家，由放炮者坐庄', () => {
+    const s = craft(['123s456s789s2p', '123s456s789s2p', '123s456s789s1p', '147s258p369p1p']);
+    s.players[0].hand = new Pool().tiles('123s456s789s2p');
+    s.players[1].hand = new Pool().tiles('123s456s789s2p');
+    const riverTile = new Pool().tiles('2p')[0];
+    dk._ronWins(s, [0, 1], 2, riverTile, { robbing: false, afterKong: false });
+    expect(s.players[0].won).not.toBeNull();
+    expect(s.players[1].won).not.toBeNull();
+    const paid = s.ledger.filter((e) => e.clause === 'pay.dianpao');
+    expect(paid).toHaveLength(2);
+    for (const e of paid) {
+      expect(e.from).toBe(2);
+      expect(e.amount).toBe(s.players[0].won!.score.points);
+    }
+    expect(s.firstGroup).toEqual({ seats: [0, 1], supplier: 2 });
+    dk._endRound(s, 'wall');
+    expect(s.result!.nextDealer).toBe(2);
+  });
+
+  it('单个首胡者坐庄', () => {
+    const s = craft(['123s456s789s2p', '123s456s789s1p', '147s258p369p1p', '147s258p369p1p']);
+    dk._ronWins(s, [2], 1, new Pool().tiles('2p')[0], { robbing: false, afterKong: false });
+    dk._endRound(s, 'wall');
+    expect(s.result!.nextDealer).toBe(2);
+  });
+
+  it('无人胡：无人赔分连庄，有人赔分则赔分最多者坐庄', () => {
+    const hands = ['147s258p369p1p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p'];
+    const stay = craft(hands, {}, 1);
+    dk._endRound(stay, 'wall');
+    expect(stay.result!.nextDealer).toBe(1);
+
+    const s = craft(hands, {}, 1);
+    s.ledger = [
+      { from: 1, to: 0, amount: 2, clause: 'tax.chajiao' },
+      { from: 2, to: 0, amount: 8, clause: 'tax.chajiao' },
+    ];
+    dk._endRound(s, 'wall');
+    expect(s.result!.nextDealer).toBe(2);
+  });
+});
+
+describe('dkg 血战结束', () => {
+  it('4 人局 3 胡结束；3 人局 2 胡结束', () => {
+    const s4 = craft(['147s258p369p1p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s4.players[0].won = fakeWin(0);
+    s4.players[1].won = fakeWin(1, 2);
+    expect(dk._finishIfLast(s4)).toBe(false);
+    s4.players[2].won = fakeWin(2, 3);
+    expect(dk._finishIfLast(s4)).toBe(true);
+    expect(s4.phase).toBe('roundOver');
+
+    const s3 = craft(['147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s3.players[0].won = fakeWin(0);
+    expect(dk._finishIfLast(s3)).toBe(false);
+    s3.players[1].won = fakeWin(1, 2);
+    expect(dk._finishIfLast(s3)).toBe(true);
+  });
+});
+
+describe('dkg 整局模拟与不变量', () => {
+  function checkInvariants(state: dk.DkgState) {
+    let total = state.wall.length;
+    for (const p of state.players) {
+      total += p.hand.length;
+      total += p.river.length;
+      for (const m of p.melds) total += m.tiles.length;
+    }
+    // 补杠在抢杠窗口里，第四张暂时只存在于 window.tile
+    if (state.window?.kind === 'rob' && state.window.tile) total += 1;
+    expect(total).toBe(72);
+    const counts = mj.countKinds([
+      ...state.wall,
+      ...state.players.flatMap((p) => [
+        ...p.hand,
+        ...p.river,
+        ...p.melds.flatMap((m) => m.tiles),
+      ]),
+      ...(state.window?.kind === 'rob' && state.window.tile ? [state.window.tile] : []),
+    ]);
+    for (let k = 0; k < mj.KINDS; k++) expect(counts[k]).toBeLessThanOrEqual(4);
+  }
+
+  function playThrough(n: number, seed: number) {
+    const rng = new Rng(seed);
+    let state = def.setup({
+      players: players(n),
+      options: { ...def.defaultOptions, rounds: 2, sunshine: true },
+      seed,
+    });
+    let steps = 0;
+    while (!def.isOver(state) && steps < 20000) {
+      const active = def.activeSeats(state);
+      expect(active.length).toBeGreaterThan(0);
+      const seat = active[rng.int(active.length)];
+      const action = def.bot(def.view(state, seat), seat, rng);
+      const err = def.validate(state, seat, action);
+      expect(err).toBeNull();
+      state = def.apply(state, seat, action);
+      checkInvariants(state);
+      steps++;
+    }
+    expect(steps).toBeLessThan(20000);
+    expect(state.phase).toBe('matchOver');
+    for (const h of state.history) {
+      expect(h.deltas.reduce((a, b) => a + b, 0)).toBe(0);
+    }
+    expect(state.players).toHaveLength(n);
+    return state;
+  }
+
+  it('4 人局：整局跑通、账本守恒、牌数守恒', () => {
+    for (const seed of [1, 2, 3]) playThrough(4, seed);
+  });
+
+  it('3 人局：同样 72 张，整局跑通', () => {
+    for (const seed of [4, 5, 6]) playThrough(3, seed);
   });
 });

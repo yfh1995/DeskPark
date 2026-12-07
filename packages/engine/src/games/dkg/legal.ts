@@ -1,0 +1,80 @@
+import type { Seat } from '../../core/types';
+import { countKinds, kindOf } from '../../mahjong/tiles';
+import { waitingIn, winValue } from './flow';
+import { isQingHand } from './rules';
+import type { DkgLegal, DkgState } from './types';
+
+/**
+ * 唯一的合法性口径：`legalActions` 给出某个座位此刻允许的动作，
+ * `validate` 只按这份结果判断，避免两处规则漂移。
+ */
+export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
+  const L: DkgLegal = {
+    discard: [],
+    hu: false,
+    qing: false,
+    gang: [],
+    peng: false,
+    pass: false,
+    bao: false,
+    ready: false,
+  };
+  if (state.phase === 'matchOver') return null;
+  if (state.phase === 'roundOver') {
+    if (state.ready[seat]) return null;
+    L.ready = true;
+    return L;
+  }
+
+  const w = state.window;
+  if (w) {
+    if (!waitingIn(w, seat)) return null;
+    const opts = w.options[seat] ?? [];
+    L.bao = opts.includes('bao');
+    L.hu = opts.includes('hu');
+    L.peng = opts.includes('peng');
+    L.pass = opts.includes('pass');
+    if (opts.includes('gang') && w.tile) L.gang = [{ tile: w.tile.id, type: 'zhi' }];
+    return L;
+  }
+
+  if (state.phase !== 'play') return null;
+  const p = state.players[seat];
+  if (p.won || state.turn !== seat) return null;
+
+  const counts = countKinds(p.hand);
+  const drawn = state.drawnThisTurn;
+
+  // 请胡：5 对 + 1 张（仅自摸；庄家起手的第 11 张等价于已摸牌）
+  const qing = p.melds.length === 0 && isQingHand(counts);
+  L.qing = qing;
+
+  if (!qing) {
+    const firstTurn =
+      drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
+    if (drawn !== null || firstTurn) {
+      const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
+      // 0 番自摸合法；请胡手牌只能走请胡
+      L.hu = !!v && v.skeleton === 'standard';
+    }
+  }
+
+  // 出牌：报胡后只能打摸上来的那张（定稿 Q5）
+  L.discard = p.declared && drawn !== null ? [drawn] : p.hand.map((t) => t.id);
+
+  // 杠：暗杠（4 张）、补杠（碰 3 + 手 1）；报胡允许杠（Q5）
+  if (state.wall.length > 0) {
+    for (let k = 9; k <= 26; k++) {
+      if (counts[k] === 4) {
+        const t = p.hand.find((x) => kindOf(x) === k);
+        if (t) L.gang.push({ tile: t.id, type: 'an' });
+      }
+    }
+    for (const m of p.melds) {
+      if (m.type !== 'pung') continue;
+      const t = p.hand.find((x) => kindOf(x) === m.kind);
+      if (t) L.gang.push({ tile: t.id, type: 'ba' });
+    }
+  }
+  return L;
+}

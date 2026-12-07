@@ -1,14 +1,31 @@
 import { clone } from '../../core/clone';
 import { Rng } from '../../core/rng';
-import type { GameDefinition, Seat } from '../../core/types';
-import { sortTiles } from '../../mahjong/tiles';
-import { createDkgTiles } from './tiles';
+import type { GameDefinition } from '../../core/types';
+import { countKinds, kindOf, sortTiles, tileOf } from '../../mahjong/tiles';
+import {
+  deal,
+  deltasOf,
+  draw,
+  emptyPlayer,
+  openClaims,
+  openQing,
+  openRob,
+  payKong,
+  pushEvent,
+  resolveWindow,
+  selfDrawWin,
+  startRound,
+  visibleCounts,
+  waitingIn,
+  windowDone,
+} from './flow';
+import { legalActions } from './legal';
+import { logLines } from './log';
+import { qingChoices } from './rules';
 import type {
   DkgAction,
   DkgLegal,
   DkgOptions,
-  DkgPlayer,
-  DkgRoundResult,
   DkgState,
   DkgView,
 } from './types';
@@ -17,141 +34,45 @@ export * from './types';
 export * from './tiles';
 export * from './rules';
 export * from './scoring';
+export * from './legal';
+export { describeResult, logLines, describeWin, eventText, CLAUSE_NAME } from './log';
+/** 供测试直接驱动流程的入口（与四川麻将的 `_settle` 同风格） */
+export {
+  deal as _deal,
+  draw as _draw,
+  endRound as _endRound,
+  finishIfLast as _finishIfLast,
+  nextActive,
+  openClaims as _openClaims,
+  openQing as _openQing,
+  openRob as _openRob,
+  others,
+  payKong as _payKong,
+  resolveWindow as _resolveWindow,
+  ronWins as _ronWins,
+  selfDrawWin as _selfDrawWin,
+  settle as _settle,
+  tingMinFan,
+  visibleCounts,
+  deltasOf,
+  windowDone,
+  waitingIn,
+  emptyPlayer,
+  meldShapes,
+  winValue,
+  allowedHu,
+  startRound,
+} from './flow';
 
 /**
- * 崇州断卡钩（S1 骨架）：72 张、10/11 张起手、只打条筒、血战到底。
+ * 崇州断卡钩：只打条、筒 72 张，11 张和形（3 面子 + 1 将），血战到底。
  *
- * 本阶段只实现「发牌 → 摸打 → 牌墙摸完结算」，和形 / 番型 / 声明类机制由后续阶段补齐。
+ * - 基础牌型与加番项都可叠加；封顶由开局选项决定，底分恒为 1（分 = 2^番）。
+ * - 报胡：起手听牌声明，+2 番；不能碰、可以杠、只能打摸上来的那张。
+ * - 请胡：5 对 + 1 张自摸声明，亮出多余那张（自选）；有人能接必须接（+1 番「接请」）。
+ * - 杠分恒为 1；杠上炮触发呼叫转移（杠分转给胡牌者）。
+ * - 没有「最后四张必胡」；流局查叫按最小番赔付，5 对不算听牌。
  */
-
-/** 每人的起手张数（庄家多 1 张） */
-export const START_HAND = 10;
-
-export function others(state: DkgState, seat: Seat): Seat[] {
-  return state.players.map((_, s) => s).filter((s) => s !== seat);
-}
-
-export function nextActive(state: DkgState, from: Seat): Seat {
-  const n = state.players.length;
-  for (let d = 1; d <= n; d++) {
-    const s = (from + d) % n;
-    if (!state.players[s].won) return s;
-  }
-  return from;
-}
-
-function emptyPlayer(): DkgPlayer {
-  return {
-    hand: [],
-    melds: [],
-    river: [],
-    won: null,
-    hasDrawn: false,
-    declared: false,
-    passFan: null,
-    afterKong: false,
-    qingPending: false,
-    qingTile: null,
-  };
-}
-
-export function deltasOf(ledger: readonly { from: Seat; to: Seat; amount: number }[], n: number) {
-  const d = new Array<number>(n).fill(0);
-  for (const e of ledger) {
-    d[e.from] -= e.amount;
-    d[e.to] += e.amount;
-  }
-  return d;
-}
-
-function deal(state: DkgState): void {
-  const rng = new Rng(state.rng);
-  const wall = rng.shuffle(createDkgTiles());
-  state.rng = rng.state;
-  const n = state.players.length;
-  state.players = state.players.map(() => emptyPlayer());
-  for (let i = 0; i < START_HAND; i++) for (let s = 0; s < n; s++) state.players[s].hand.push(wall.shift()!);
-  state.players[state.dealer].hand.push(wall.shift()!);
-  state.wall = wall;
-  state.turn = state.dealer;
-  state.drawnThisTurn = null;
-  state.dihuChance = false;
-  state.window = null;
-  state.lastDiscard = null;
-  state.discards = 0;
-  state.claimsOrKongs = 0;
-  state.groups = 0;
-  state.firstGroup = null;
-  state.receipts = [];
-  state.ledger = [];
-  state.result = null;
-  state.ready = new Array<boolean>(n).fill(false);
-  state.events = [];
-  state.eventSeq = 0;
-}
-
-function endRound(state: DkgState, reason: DkgRoundResult['reason']): void {
-  state.window = null;
-  const n = state.players.length;
-  const deltas = deltasOf(state.ledger, n);
-  for (let s = 0; s < n; s++) state.scores[s] += deltas[s];
-  const wins = state.players
-    .filter((p) => p.won)
-    .map((p) => p.won!)
-    .sort((a, b) => a.group - b.group || a.seat - b.seat);
-  state.result = {
-    round: state.round,
-    reason,
-    wins,
-    ledger: [...state.ledger],
-    deltas,
-    ting: [],
-    notReady: state.players.map((_, s) => s).filter((s) => !state.players[s].won),
-    hands: state.players.map((p) => sortTiles(p.hand)),
-    nextDealer: state.dealer,
-  };
-  state.history.push({ round: state.round, deltas, wins: wins.map((w) => ({ seat: w.seat, fan: w.score.fanRaw })) });
-  state.ready = new Array<boolean>(n).fill(false);
-  const roundsDone = state.options.rounds > 0 && state.round >= state.options.rounds;
-  state.phase = roundsDone ? 'matchOver' : 'roundOver';
-}
-
-function draw(state: DkgState, seat: Seat): void {
-  if (state.wall.length === 0) {
-    endRound(state, 'wall');
-    return;
-  }
-  const p = state.players[seat];
-  p.hand.push(state.wall.shift()!);
-  p.hasDrawn = true;
-  state.turn = seat;
-  state.drawnThisTurn = p.hand[p.hand.length - 1].id;
-  state.window = null;
-}
-
-/** S1 的合法动作：只能打牌（和形 / 碰杠 / 胡在 S3 补齐） */
-export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
-  const L: DkgLegal = {
-    discard: [],
-    hu: false,
-    qing: false,
-    gang: [],
-    peng: false,
-    pass: false,
-    bao: false,
-    ready: false,
-  };
-  if (state.phase === 'roundOver') {
-    if (state.ready[seat]) return null;
-    L.ready = true;
-    return L;
-  }
-  if (state.phase !== 'play') return null;
-  const p = state.players[seat];
-  if (p.won || state.turn !== seat || state.window) return null;
-  L.discard = p.hand.map((t) => t.id);
-  return L;
-}
 
 export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
   meta: {
@@ -173,7 +94,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       '报胡：起手听牌可声明，+2 番；报胡后不能碰，但可以杠，且只能打出摸上来的那张牌。',
       '请胡：5 对 + 1 张只能自摸声明请胡，亮出的多余那张由请胡者自选；有人能接胡就必须胡（0 番也接），接胡者加 1 番「接请」。',
       '血战到底：胡牌者离桌，直到只剩一人未胡或牌墙摸完；流局时未听牌者向听牌者按最小番赔付，5 对不算听牌。',
-      '没有「最后四张必胡」的规则。',
+      '只支持条、筒的 3 人或 4 人局；没有「最后四张必胡」的规则。',
     ],
   },
 
@@ -243,48 +164,153 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       eventSeq: 0,
     };
     deal(state);
+    startRound(state);
     return state;
   },
 
   activeSeats(state) {
     if (state.phase === 'matchOver') return [];
-    if (state.phase === 'roundOver') return state.players.map((_, s) => s).filter((s) => !state.ready[s]);
-    if (state.window) return state.window.required.map((r, s) => (r ? s : -1)).filter((s) => s >= 0);
-    return [state.turn];
+    if (state.phase === 'roundOver') {
+      return state.players.map((_, s) => s).filter((s) => !state.ready[s]);
+    }
+    if (state.window) {
+      const w = state.window;
+      return state.players.map((_, s) => s).filter((s) => waitingIn(w, s));
+    }
+    if (state.phase === 'play') return [state.turn];
+    return [];
   },
 
   validate(state, seat, action) {
-    const L = legalActions(state, seat);
+    const L: DkgLegal | null = legalActions(state, seat);
     if (!L) return '现在不是你的操作时机';
-    if (action.type === 'ready') return L.ready ? null : '本盘尚未结束';
-    if (action.type === 'discard') {
-      return L.discard.includes(action.tile) ? null : '不能打这张牌';
+    switch (action.type) {
+      case 'ready':
+        return L.ready ? null : '本盘尚未结束';
+      case 'bao':
+        return L.bao ? null : '现在不能报胡';
+      case 'qing': {
+        if (!L.qing) return '现在不能请胡';
+        const p = state.players[seat];
+        const tile = p.hand.find((t) => t.id === action.tile);
+        if (!tile) return '请选择自己的手牌';
+        if (!qingChoices(countKinds(p.hand)).includes(kindOf(tile))) {
+          return '亮出的牌必须能让其余手牌成 5 对';
+        }
+        return null;
+      }
+      case 'discard':
+        return L.discard.includes(action.tile) ? null : '不能打这张牌';
+      case 'hu':
+        return L.hu ? null : '还不能胡';
+      case 'peng':
+        return L.peng ? null : '不能碰';
+      case 'gang': {
+        if (state.window) return L.gang.length > 0 ? null : '不能杠';
+        const p = state.players[seat];
+        const t = p.hand.find((x) => x.id === action.tile);
+        if (!t) return '请选择要杠的牌';
+        return L.gang.some((g) => kindOf(tileOf(g.tile)) === kindOf(t)) ? null : '不能杠';
+      }
+      case 'pass':
+        return L.pass ? null : '现在不能过';
+      default:
+        return '未知操作';
     }
-    return '未知操作';
   },
 
   apply(prev, seat, action) {
     const state = clone(prev);
-    if (action.type === 'ready') {
-      state.ready[seat] = true;
-      if (state.ready.every(Boolean)) {
-        state.round++;
-        deal(state);
+    const p = state.players[seat];
+    switch (action.type) {
+      case 'ready': {
+        state.ready[seat] = true;
+        if (state.ready.every(Boolean)) {
+          state.dealer = state.result!.nextDealer;
+          state.round++;
+          deal(state);
+          startRound(state);
+        }
+        return state;
       }
-      return state;
+      case 'bao': {
+        const w = state.window!;
+        w.decisions[seat] = action;
+        if (action.declare) {
+          p.declared = true;
+          pushEvent(state, { type: 'bao', seat, declare: true });
+        } else {
+          pushEvent(state, { type: 'bao', seat, declare: false });
+        }
+        if (windowDone(w)) {
+          state.window = null;
+          state.phase = 'play';
+          state.turn = state.dealer;
+          state.drawnThisTurn = null;
+        }
+        return state;
+      }
+      case 'qing': {
+        const tile = p.hand.find((t) => t.id === action.tile)!;
+        openQing(state, seat, tile);
+        return state;
+      }
+      case 'discard': {
+        const tile = p.hand.find((t) => t.id === action.tile)!;
+        p.hand = p.hand.filter((t) => t.id !== tile.id);
+        p.river.push(tile);
+        state.lastDiscard = { seat, id: tile.id };
+        state.discards++;
+        state.drawnThisTurn = null;
+        state.dihuChance = false;
+        p.qingTile = null;
+        pushEvent(state, { type: 'discard', seat, kind: kindOf(tile) });
+        openClaims(state, seat, tile);
+        return state;
+      }
+      case 'hu': {
+        if (state.window) {
+          state.window.decisions[seat] = action;
+          if (windowDone(state.window)) resolveWindow(state);
+          return state;
+        }
+        selfDrawWin(state, seat);
+        return state;
+      }
+      case 'gang': {
+        if (state.window) {
+          state.window.decisions[seat] = action;
+          if (windowDone(state.window)) resolveWindow(state);
+          return state;
+        }
+        const target = p.hand.find((t) => t.id === action.tile)!;
+        const kind = kindOf(target);
+        const pung = p.melds.find((m) => m.type === 'pung' && m.kind === kind);
+        if (pung) {
+          const timely = state.drawnThisTurn === target.id;
+          p.hand = p.hand.filter((t) => t.id !== target.id);
+          state.drawnThisTurn = null;
+          openRob(state, seat, target, timely);
+          return state;
+        }
+        const four = p.hand.filter((t) => kindOf(t) === kind);
+        p.hand = p.hand.filter((t) => kindOf(t) !== kind);
+        p.melds.push({ type: 'kong', kongType: 'an', kind, tiles: four, from: null });
+        state.drawnThisTurn = null;
+        payKong(state, seat, 'an', null);
+        draw(state, seat, true);
+        return state;
+      }
+      case 'peng':
+      case 'pass': {
+        const w = state.window!;
+        w.decisions[seat] = action;
+        if (windowDone(w)) resolveWindow(state);
+        return state;
+      }
+      default:
+        return state;
     }
-    if (action.type === 'discard') {
-      const p = state.players[seat];
-      const tile = p.hand.find((t) => t.id === action.tile)!;
-      p.hand = p.hand.filter((t) => t.id !== tile.id);
-      p.river.push(tile);
-      state.lastDiscard = { seat, id: tile.id };
-      state.discards++;
-      state.drawnThisTurn = null;
-      draw(state, nextActive(state, seat));
-      return state;
-    }
-    return state;
   },
 
   view(state, seat) {
@@ -298,7 +324,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       options: state.options,
       dealer: state.dealer,
       wallCount: state.wall.length,
-      turn: state.phase === 'play' ? state.turn : null,
+      turn: state.phase === 'play' && !w ? state.turn : null,
       players: state.players.map((p, s) => ({
         handCount: p.hand.length,
         melds: p.melds,
@@ -312,13 +338,16 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       hand: me ? sortTiles(me.hand) : [],
       drawn: seat !== null && state.turn === seat && !w ? state.drawnThisTurn : null,
       legal: seat !== null ? legalActions(state, seat) : null,
-      window: w && seat !== null && w.required[seat] ? { kind: w.kind, source: w.source, tile: w.tile } : null,
+      window:
+        w && seat !== null && w.required[seat]
+          ? { kind: w.kind, source: w.source, tile: w.tile }
+          : null,
       lastDiscard: state.lastDiscard,
-      visible: [],
+      visible: visibleCounts(state, seat),
       scores: state.scores,
       roundDeltas: deltasOf(state.ledger, state.players.length),
       events: state.events,
-      log: [],
+      log: logLines(state.events),
       result: state.result,
       ready: state.ready,
       history: state.history,
@@ -331,6 +360,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
     const L = view.legal;
     if (!L) return { type: 'pass' };
     if (L.ready) return { type: 'ready' };
+    if (L.hu) return { type: 'hu' };
     const pool = L.discard;
     if (pool.length === 0) return { type: 'pass' };
     return { type: 'discard', tile: pool[rng.int(pool.length)] };
