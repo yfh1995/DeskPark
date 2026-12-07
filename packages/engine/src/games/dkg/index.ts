@@ -15,6 +15,8 @@ import type {
 
 export * from './types';
 export * from './tiles';
+export * from './rules';
+export * from './scoring';
 
 /**
  * 崇州断卡钩（S1 骨架）：72 张、10/11 张起手、只打条筒、血战到底。
