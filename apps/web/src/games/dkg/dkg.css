@@ -632,14 +632,27 @@
 @media (orientation: portrait) and (max-width: 600px) {
   .dkg-board {
     grid-template-columns: 62px minmax(0, 1fr) 62px;
-    padding: 18px 6px 6px;
+    padding: 34px 6px 8px;
+  }
+  /* 竖屏时把横屏提示移到信息条上方的一行，避免与胶囊叠在一起 */
+  .dkg-board .rotate-tip {
+    top: 10px;
+  }
+  .dkg-info {
+    top: 2px;
+    left: 50%;
+    translate: -50% 0;
+    justify-content: center;
+    flex-wrap: wrap;
+    max-width: 94vw;
   }
   .dkg-log {
     display: none;
   }
   .dkg-act {
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
+    padding: 6px 0 2px;
   }
   .dkg-me {
     position: static;
@@ -650,6 +663,10 @@
   }
   .dkg-actions .action-bar .btn {
     min-width: 62px;
+  }
+  /* 竖屏手牌上方留出与操作按钮的呼吸空间 */
+  .dkg-hand {
+    padding-top: calc(var(--tw) * 0.55);
   }
   .dkg-detail__row > span {
     width: 3.4em;

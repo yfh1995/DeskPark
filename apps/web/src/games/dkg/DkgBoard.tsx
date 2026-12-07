@@ -283,11 +283,11 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
             {w.kind === 'rob' ? '抢杠胡' : w.kind === 'qing' ? '接胡' : '胡'}
           </Button>
         )}
-        {L.gang.length > 0 && (
-          <Button variant="felt" onClick={() => act({ type: 'gang' })}>
-            杠
+        {L.gang.map((g) => (
+          <Button key={g.tile} variant="felt" onClick={() => act({ type: 'gang', tile: g.tile })}>
+            {KONG_LABEL[g.type]} {mj.tileName(mj.tileOf(g.tile))}
           </Button>
-        )}
+        ))}
         {L.peng && (
           <Button variant="felt" onClick={() => act({ type: 'peng' })}>
             碰
