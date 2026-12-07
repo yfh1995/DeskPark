@@ -454,7 +454,7 @@ describe('dkg 杠分与呼叫转移', () => {
   it('杠分恒为 1；杠上炮时杠分转给胡牌者', () => {
     const s = craft(['123s456s789s2p', '123s456s789s1p', '147s258p369p1p', '147s258p369p1p']);
     s.players[0].hand = new Pool().tiles('123s456s789s2p');
-    dk._payKong(s, 1, 'an', null);
+    dk._payKong(s, 1, 'an', null, kind('1s'));
     const kongEntries = s.ledger.filter((e) => e.clause === 'kong.an');
     expect(kongEntries).toHaveLength(3); // 其余三家各付 1
     for (const e of kongEntries) {
@@ -830,6 +830,37 @@ describe('dkg 电脑玩家与出牌记录', () => {
     expect(v.log.length).toBeGreaterThan(0);
     expect(v.log[v.log.length - 1]).toContain('打出');
     expect(v.players[0].hand).toBeNull();
+  });
+
+  it('碰牌出牌记录带牌名，不再出现 NaN/undefined', () => {
+    const s = craft(['33p456s789s11p', '3p147s258p369p', '147s258p369p1p', '147s258p369p1p']);
+    s.wall = [tile('9p')];
+    dk._openClaims(s, 1, tile('3p'));
+    expect(s.window?.kind).toBe('claims');
+    expect(dk.legalActions(s, 0)!.peng).toBe(true);
+
+    const next = def.apply(s, 0, { type: 'peng' });
+    expect(next.players[0].melds).toHaveLength(1);
+    expect(next.players[0].melds[0]).toMatchObject({ type: 'pung', kind: kind('3p') });
+    expect(next.events.at(-1)).toMatchObject({ type: 'peng', seat: 0, from: 1, kind: kind('3p') });
+
+    const text = def.view(next, 2).log.at(-1)!;
+    expect(text).toBe('1 号位碰 3筒');
+    expect(text).not.toMatch(/NaN|undefined/);
+  });
+
+  it('杠事件同样带牌名', () => {
+    const s = craft(['123s456s789s2p', '123s456s789s1p', '147s258p369p1p', '147s258p369p1p']);
+    dk._payKong(s, 1, 'an', null, kind('1s'));
+    const text = dk.eventText(s.events.at(-1)!);
+    expect(text).toBe('2 号位暗杠 1条');
+    expect(text).not.toMatch(/NaN|undefined/);
+  });
+
+  it('旧事件缺 kind 时只显示动作，不显示牌名', () => {
+    const legacy = { seq: 1, type: 'peng', seat: 1, from: 0 } as unknown as dk.DkgEvent;
+    expect(dk.eventText(legacy)).toBe('2 号位碰');
+    expect(dk.eventText(legacy)).not.toMatch(/NaN|undefined/);
   });
 });
 

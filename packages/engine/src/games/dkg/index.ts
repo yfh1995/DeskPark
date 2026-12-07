@@ -296,7 +296,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
         p.hand = p.hand.filter((t) => kindOf(t) !== kind);
         p.melds.push({ type: 'kong', kongType: 'an', kind, tiles: four, from: null });
         state.drawnThisTurn = null;
-        payKong(state, seat, 'an', null);
+        payKong(state, seat, 'an', null, kind);
         draw(state, seat, true);
         return state;
       }

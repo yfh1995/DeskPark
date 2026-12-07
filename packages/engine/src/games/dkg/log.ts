@@ -21,16 +21,21 @@ export const CLAUSE_NAME: Record<PayClause, string> = {
 
 const KONG_LABEL = { an: '暗杠', zhi: '直杠', ba: '补杠' } as const;
 
+/** 牌名后缀；旧事件缺 kind 时留空，只显示动作，绝不输出 NaN/undefined */
+function kindSuffix(kind: number | undefined): string {
+  return typeof kind === 'number' ? ` ${kindName(kind)}` : '';
+}
+
 /** 出牌记录的单条文案 */
 export function eventText(e: DkgEvent): string {
   const who = `${e.seat + 1} 号位`;
   switch (e.type) {
     case 'discard':
-      return `${who}打出 ${kindName(e.kind!)}`;
+      return `${who}打出${kindSuffix(e.kind)}`;
     case 'peng':
-      return `${who}碰 ${kindName(e.kind!)}`;
+      return `${who}碰${kindSuffix(e.kind)}`;
     case 'gang':
-      return `${who}${KONG_LABEL[e.kongType ?? 'an']} ${kindName(e.kind!)}`;
+      return `${who}${KONG_LABEL[e.kongType ?? 'an']}${kindSuffix(e.kind)}`;
     case 'hu':
       return `${who}胡牌${e.from !== null && e.from !== undefined ? `（${e.from + 1} 号位点炮）` : ''}`;
     case 'zimo':

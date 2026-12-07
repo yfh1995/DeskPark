@@ -220,7 +220,13 @@ export function finishIfLast(state: DkgState): boolean {
 // ---------------------------------------------------------------------------
 // 碰杠
 
-export function payKong(state: DkgState, seat: Seat, type: KongType, from: Seat | null): void {
+export function payKong(
+  state: DkgState,
+  seat: Seat,
+  type: KongType,
+  from: Seat | null,
+  kind: number,
+): void {
   const entries: number[] = [];
   if (type === 'zhi') {
     if (from !== null) entries.push(addLedger(state, from, seat, KONG_SCORE, 'kong.zhi'));
@@ -239,7 +245,7 @@ export function payKong(state: DkgState, seat: Seat, type: KongType, from: Seat 
     p.lastReceipt = null;
   }
   state.claimsOrKongs++;
-  pushEvent(state, { type: 'gang', seat, from, kongType: type });
+  pushEvent(state, { type: 'gang', seat, from, kongType: type, kind });
 }
 
 export function completeBa(state: DkgState, seat: Seat, tile: Tile): void {
@@ -249,7 +255,7 @@ export function completeBa(state: DkgState, seat: Seat, tile: Tile): void {
   meld.type = 'kong';
   meld.kongType = 'ba';
   meld.tiles = [...meld.tiles, tile];
-  payKong(state, seat, 'ba', null);
+  payKong(state, seat, 'ba', null, kindOf(tile));
   draw(state, seat, true);
 }
 
@@ -504,7 +510,7 @@ export function resolveWindow(state: DkgState): void {
     const own = p.hand.filter((t) => kindOf(t) === kind);
     p.hand = p.hand.filter((t) => kindOf(t) !== kind);
     p.melds.push({ type: 'kong', kongType: 'zhi', kind, tiles: [...own, tile], from: source });
-    payKong(state, gangSeat, 'zhi', source);
+    payKong(state, gangSeat, 'zhi', source, kind);
     draw(state, gangSeat, true);
     return;
   }
@@ -521,7 +527,7 @@ export function resolveWindow(state: DkgState): void {
     p.hand = p.hand.filter((t) => !ids.has(t.id));
     p.melds.push({ type: 'pung', kind, tiles: [...own, tile], from: source });
     state.claimsOrKongs++;
-    pushEvent(state, { type: 'peng', seat: pengSeat, from: source });
+    pushEvent(state, { type: 'peng', seat: pengSeat, from: source, kind });
     state.turn = pengSeat;
     state.drawnThisTurn = null;
     state.dihuChance = false;

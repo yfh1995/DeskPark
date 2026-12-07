@@ -194,15 +194,23 @@ export interface KongReceipt {
   transferred: number;
 }
 
+/**
+ * 出牌记录事件。按 type 拆成判别联合：discard / peng / gang 必须带牌种 kind，
+ * 这样漏传 kind 在编译期就会报错（此前碰、杠文案曾输出 NaNundefined）。
+ * 旧版本存档里缺 kind 事件由 `eventText` 做兼容，只显示动作不显示牌名。
+ */
 export type DkgEvent =
+  | { seq: number; type: 'discard'; seat: Seat; kind: number }
+  | { seq: number; type: 'peng'; seat: Seat; from: Seat; kind: number }
   | {
       seq: number;
-      type: 'discard' | 'peng' | 'gang' | 'zimo' | 'hu' | 'rob' | 'qing';
+      type: 'gang';
       seat: Seat;
-      from?: Seat | null;
-      kongType?: KongType;
-      kind?: number;
+      from: Seat | null;
+      kongType: KongType;
+      kind: number;
     }
+  | { seq: number; type: 'zimo' | 'hu' | 'rob' | 'qing'; seat: Seat; from?: Seat | null }
   | { seq: number; type: 'bao'; seat: Seat; declare: boolean };
 
 export interface RoundSummary {
