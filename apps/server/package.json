@@ -1,6 +1,6 @@
 {
   "name": "@park/server",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "闲亭联机服务器：房间管理 + 服务端权威的对局运行（WebSocket）",
   "type": "module",

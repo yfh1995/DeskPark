@@ -1,6 +1,6 @@
 {
   "name": "desk-park",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "闲亭 DeskPark — 简洁优雅的网页桌游平台：扑克、麻将与更多桌面游戏，支持单人与多人联机，可扩展自定义玩法。",
   "license": "MIT",

@@ -1,6 +1,6 @@
 {
   "name": "@park/protocol",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "客户端与联机服务器之间的消息协议定义",
   "type": "module",
