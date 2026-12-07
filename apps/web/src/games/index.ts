@@ -62,6 +62,19 @@ export const GAME_UIS: GameUI[] = [
     people: '4 人 · 血战到底',
   },
   {
+    id: 'dkg',
+    Board: lazy(() => import('./dkg/DkgBoard')),
+    tint: ['#7a5a3d', '#43301f'],
+    showcase: [],
+    tiles: [
+      { id: 1, suit: 'tong', rank: 4 },
+      { id: 2, suit: 'tiao', rank: 4 },
+      { id: 3, suit: 'tiao', rank: 5 },
+      { id: 4, suit: 'tong', rank: 6 },
+    ],
+    people: '3–4 人 · 血战到底',
+  },
+  {
     id: 'highcard',
     Board: lazy(() => import('./highcard/HighcardBoard')),
     tint: ['#6a6158', '#3f3933'],

@@ -1,0 +1,35 @@
+.dkg {
+  display: grid;
+  place-items: center;
+  min-height: 60vh;
+  padding: var(--sp-6);
+}
+
+.dkg__card {
+  max-width: 520px;
+  padding: var(--sp-6);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-1);
+}
+
+.dkg__title {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-xl);
+  color: var(--text-1);
+}
+
+.dkg__text {
+  margin: 0 0 var(--sp-4);
+  color: var(--text-2);
+  line-height: 1.7;
+}
+
+.dkg__stats {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding-left: var(--sp-4);
+  color: var(--text-2);
+}
