@@ -75,7 +75,10 @@ export function isQingWait(counts: readonly number[], melds: number): boolean {
   return melds === 0 && totalOf(counts) === 10 && counts.every((n) => n % 2 === 0);
 }
 
-export function combinedCounts(concealed: readonly number[], melds: readonly MeldShape[]): number[] {
+export function combinedCounts(
+  concealed: readonly number[],
+  melds: readonly MeldShape[],
+): number[] {
   const c = [...concealed];
   for (const m of melds) c[m.kind] += m.type === 'kong' ? 4 : 3;
   return c;
@@ -92,11 +95,7 @@ export function countGou(combined: readonly number[]): number {
  * 硬卡（几条算几番）：拆法里 456 顺子的个数。
  * 自摸时全部计入；点炮时只有胡的那张是 5、且确实构成 456 才算 1 卡。
  */
-export function countKa(
-  d: StdDecomp,
-  winKind: number | null,
-  selfDrawn: boolean,
-): number {
+export function countKa(d: StdDecomp, winKind: number | null, selfDrawn: boolean): number {
   let chows = 0;
   for (const s of d.sets) {
     if (s.type !== 'chow') continue;

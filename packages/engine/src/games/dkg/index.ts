@@ -19,22 +19,18 @@ import {
   waitingIn,
   windowDone,
 } from './flow';
+import { dkgBot } from './bot';
 import { legalActions } from './legal';
 import { logLines } from './log';
 import { qingChoices } from './rules';
-import type {
-  DkgAction,
-  DkgLegal,
-  DkgOptions,
-  DkgState,
-  DkgView,
-} from './types';
+import type { DkgAction, DkgLegal, DkgOptions, DkgState, DkgView } from './types';
 
 export * from './types';
 export * from './tiles';
 export * from './rules';
 export * from './scoring';
 export * from './legal';
+export { dkgBot } from './bot';
 export { describeResult, logLines, describeWin, eventText, CLAUSE_NAME } from './log';
 /** 供测试直接驱动流程的入口（与四川麻将的 `_settle` 同风格） */
 export {
@@ -359,14 +355,5 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
 
   isOver: (state) => state.phase === 'matchOver',
 
-  bot(view, seat, rng) {
-    const L = view.legal;
-    if (!L) return { type: 'pass' };
-    if (L.ready) return { type: 'ready' };
-    if (L.bao) return { type: 'bao', declare: true };
-    if (L.hu) return { type: 'hu' };
-    const pool = L.discard;
-    if (pool.length === 0) return { type: 'pass' };
-    return { type: 'discard', tile: pool[rng.int(pool.length)] };
-  },
+  bot: dkgBot,
 };

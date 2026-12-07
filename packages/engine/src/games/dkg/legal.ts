@@ -50,8 +50,7 @@ export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
   L.qing = qing;
 
   if (!qing) {
-    const firstTurn =
-      drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
+    const firstTurn = drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
     if (drawn !== null || firstTurn) {
       const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
       // 0 番自摸合法；请胡手牌只能走请胡

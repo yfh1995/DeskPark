@@ -24,11 +24,11 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
               第 <b className="num">{v.round}</b> 盘 · 牌墙 <b className="num">{v.wallCount}</b> 张
             </li>
             <li>
-              你的手牌 <b className="num">{v.hand.length}</b> 张
-              {me === null ? '（观战）' : ''}
+              你的手牌 <b className="num">{v.hand.length}</b> 张{me === null ? '（观战）' : ''}
             </li>
             <li>
-              封顶 <b className="num">{v.options.fanCap === 0 ? '不限' : `${v.options.fanCap} 番`}</b>
+              封顶{' '}
+              <b className="num">{v.options.fanCap === 0 ? '不限' : `${v.options.fanCap} 番`}</b>
             </li>
           </ul>
         ) : null}

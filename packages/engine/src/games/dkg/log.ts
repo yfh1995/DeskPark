@@ -69,9 +69,7 @@ export function describeResult(r: DkgRoundResult): string[] {
   if (r.notReady.length > 0) {
     out.push(`未听牌：${r.notReady.map((s) => `${s + 1} 号位`).join('、')}`);
   }
-  const totals = r.deltas
-    .map((d, s) => `${s + 1} 号位 ${d > 0 ? '+' : ''}${d}`)
-    .join(' · ');
+  const totals = r.deltas.map((d, s) => `${s + 1} 号位 ${d > 0 ? '+' : ''}${d}`).join(' · ');
   out.push(`本盘得失：${totals}`);
   return out;
 }

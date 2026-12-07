@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Rng, dkg as dk, dkgGame as def, mj } from '../src';
+import { Rng, dkg as dk, dkgGame as def, mj, simulate } from '../src';
 
 function setup(players: number, seed = 7, options = def.defaultOptions) {
   return def.setup({
@@ -161,8 +161,9 @@ describe('dkg 番型（可叠加）', () => {
     const spec = '456s456s789s99p';
     expect(value(spec).items.find((it) => it.id === 'yingka')?.fan).toBe(2);
     expect(
-      value(spec, [], { selfDrawn: false, winKind: kind('5s') }).items.find((it) => it.id === 'yingka')
-        ?.fan,
+      value(spec, [], { selfDrawn: false, winKind: kind('5s') }).items.find(
+        (it) => it.id === 'yingka',
+      )?.fan,
     ).toBe(1);
     const ron4 = value(spec, [], { selfDrawn: false, winKind: kind('4s') });
     expect(ron4.items.some((it) => it.id === 'yingka')).toBe(false);
@@ -263,6 +264,30 @@ describe('dkg 计分（2^番、封顶、底分 1）', () => {
     expect(ids).toContain('gangshanghua');
     expect(s.fanRaw).toBe(1 + 2 + 1 + 1);
     expect(s.points).toBe(2 ** s.fanRaw);
+  });
+
+  it('报胡（+2）与天胡（+4）叠加（定稿 Q11）', () => {
+    const v = value('222s555s888s55p'); // 将对 4 + 大对子 1 + 断幺九 1 = 6 番
+    const s = dk.scoreWin(
+      v,
+      {
+        selfDrawn: true,
+        afterKong: false,
+        robbing: false,
+        haidi: false,
+        tianhu: true,
+        dihu: false,
+        dibao: false,
+        declared: true,
+        viaQing: false,
+        fromQing: false,
+      },
+      { ...def.defaultOptions, fanCap: 0 },
+    );
+    const ids = s.items.map((it) => it.id);
+    expect(ids).toContain('tianhu');
+    expect(ids).toContain('baohu');
+    expect(s.fanRaw).toBe(v.fan + 4 + 2);
   });
 
   it('封顶后分 = 2^封顶，且保留原始番数', () => {
@@ -527,11 +552,7 @@ describe('dkg 整局模拟与不变量', () => {
     expect(total).toBe(72);
     const counts = mj.countKinds([
       ...state.wall,
-      ...state.players.flatMap((p) => [
-        ...p.hand,
-        ...p.river,
-        ...p.melds.flatMap((m) => m.tiles),
-      ]),
+      ...state.players.flatMap((p) => [...p.hand, ...p.river, ...p.melds.flatMap((m) => m.tiles)]),
       ...(state.window?.kind === 'rob' && state.window.tile ? [state.window.tile] : []),
     ]);
     for (let k = 0; k < mj.KINDS; k++) expect(counts[k]).toBeLessThanOrEqual(4);
@@ -761,3 +782,57 @@ describe('dkg 漏胡', () => {
     expect(s.players[0].passFan).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// 电脑玩家与出牌记录
+
+describe('dkg 电脑玩家与出牌记录', () => {
+  it('14 个种子 × 3/4 人：电脑玩家从不产生非法动作，账本守恒', () => {
+    for (let seed = 1; seed <= 14; seed++) {
+      const n = seed % 2 === 0 ? 4 : 3;
+      const { state } = simulate(def, n, { ...def.defaultOptions, rounds: 2 }, seed);
+      expect(state.phase).toBe('matchOver');
+      expect(state.players).toHaveLength(n);
+      for (const h of state.history) {
+        expect(h.deltas.reduce((a, b) => a + b, 0)).toBe(0);
+      }
+    }
+  });
+
+  it('信息隐藏：他人手牌不可见，请胡亮牌公开，窗口只发给需要表态的座位', () => {
+    const s = craft([qingHandOf(), '123s456s789s6p', '147s258p369p1p', '147s258p369p1p']);
+    s.turn = 0;
+    const sixP = s.players[0].hand.find((t) => mj.kindOf(t) === kind('6p'))!;
+    s.drawnThisTurn = sixP.id;
+    const opened = def.apply(s, 0, { type: 'qing', tile: sixP.id });
+
+    const v1 = def.view(opened, 1);
+    expect(v1.players[0].qingTile).not.toBeNull(); // 规则要求公开
+    expect(v1.players[0].hand).toBeNull(); // 他人手牌仍然隐藏
+    expect(v1.hand.length).toBeGreaterThan(0); // 自己的手牌单独给
+    expect(v1.hand).toHaveLength(opened.players[1].hand.length);
+    expect(v1.players[0].passFan).toBeNull();
+
+    const spectator = def.view(opened, null);
+    expect(spectator.window).toBeNull();
+    expect(spectator.players.every((p) => p.hand === null)).toBe(true);
+    expect(spectator.hand).toEqual([]);
+  });
+
+  it('出牌记录只输出公开信息', () => {
+    const s = craft(['123s456s789s1p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s.turn = 0;
+    const tileToDiscard = s.players[0].hand[0];
+    s.drawnThisTurn = tileToDiscard.id;
+    s.wall = [tile('9p')];
+    const next = def.apply(s, 0, { type: 'discard', tile: tileToDiscard.id });
+    const v = def.view(next, 2);
+    expect(v.log.length).toBeGreaterThan(0);
+    expect(v.log[v.log.length - 1]).toContain('打出');
+    expect(v.players[0].hand).toBeNull();
+  });
+});
+
+function qingHandOf(): string {
+  return '11s22s33s44s55s6p';
+}

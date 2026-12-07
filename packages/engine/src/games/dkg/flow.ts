@@ -130,11 +130,7 @@ export function waitingIn(w: DkgWindow, seat: Seat): boolean {
   return w.required[seat] && w.decisions[seat] === null;
 }
 
-type EventInput = DkgEvent extends infer E
-  ? E extends unknown
-    ? Omit<E, 'seq'>
-    : never
-  : never;
+type EventInput = DkgEvent extends infer E ? (E extends unknown ? Omit<E, 'seq'> : never) : never;
 
 export function pushEvent(state: DkgState, e: EventInput): void {
   state.events.push({ ...e, seq: ++state.eventSeq } as DkgEvent);
@@ -161,7 +157,8 @@ export function deal(state: DkgState): void {
   state.rng = rng.state;
   const n = state.players.length;
   state.players = state.players.map(() => emptyPlayer());
-  for (let i = 0; i < START_HAND; i++) for (let s = 0; s < n; s++) state.players[s].hand.push(wall.shift()!);
+  for (let i = 0; i < START_HAND; i++)
+    for (let s = 0; s < n; s++) state.players[s].hand.push(wall.shift()!);
   state.players[state.dealer].hand.push(wall.shift()!);
   state.wall = wall;
   state.turn = state.dealer;
@@ -223,12 +220,7 @@ export function finishIfLast(state: DkgState): boolean {
 // ---------------------------------------------------------------------------
 // 碰杠
 
-export function payKong(
-  state: DkgState,
-  seat: Seat,
-  type: KongType,
-  from: Seat | null,
-): void {
+export function payKong(state: DkgState, seat: Seat, type: KongType, from: Seat | null): void {
   const entries: number[] = [];
   if (type === 'zhi') {
     if (from !== null) entries.push(addLedger(state, from, seat, KONG_SCORE, 'kong.zhi'));
@@ -407,11 +399,7 @@ export function ronWins(
   recordWinGroup(state, winners, winners.length === 1 ? null : supplier);
 }
 
-export function selfDrawWin(
-  state: DkgState,
-  seat: Seat,
-  opts: { viaQing?: boolean } = {},
-): void {
+export function selfDrawWin(state: DkgState, seat: Seat, opts: { viaQing?: boolean } = {}): void {
   const p = state.players[seat];
   const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
   if (!v) return;
@@ -426,9 +414,8 @@ export function selfDrawWin(
   const score = scoreWin(v, ctx, state.options);
   const group = ++state.groups;
   const tile =
-    (state.drawnThisTurn !== null
-      ? p.hand.find((t) => t.id === state.drawnThisTurn)
-      : undefined) ?? p.hand[p.hand.length - 1];
+    (state.drawnThisTurn !== null ? p.hand.find((t) => t.id === state.drawnThisTurn) : undefined) ??
+    p.hand[p.hand.length - 1];
   p.won = {
     seat,
     group,
@@ -767,4 +754,3 @@ export function canDeclare(state: DkgState, seat: Seat): boolean {
   }
   return false;
 }
-

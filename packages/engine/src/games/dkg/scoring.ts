@@ -178,4 +178,5 @@ export function describeScore(s: WinScore): string {
   return `${parts.join(' · ')}（${s.fanRaw} 番${s.fanCharged !== s.fanRaw ? `，封顶 ${s.fanCharged}` : ''}，${s.points} 分）`;
 }
 
-export const isTerminalRank = (kind: number): boolean => kindRank(kind) === 1 || kindRank(kind) === 9;
+export const isTerminalRank = (kind: number): boolean =>
+  kindRank(kind) === 1 || kindRank(kind) === 9;
