@@ -62,6 +62,9 @@ export {
   winValue,
   allowedHu,
   startRound,
+  canDeclare,
+  openClaims,
+  resolveWindow,
 } from './flow';
 
 /**
@@ -360,6 +363,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
     const L = view.legal;
     if (!L) return { type: 'pass' };
     if (L.ready) return { type: 'ready' };
+    if (L.bao) return { type: 'bao', declare: true };
     if (L.hu) return { type: 'hu' };
     const pool = L.discard;
     if (pool.length === 0) return { type: 'pass' };

@@ -573,3 +573,191 @@ describe('dkg 整局模拟与不变量', () => {
     for (const seed of [4, 5, 6]) playThrough(3, seed);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 声明类机制
+
+describe('dkg 报胡', () => {
+  it('报胡窗口：只有起手听牌者可以声明，声明后进入打牌', () => {
+    const s = craft(['123s456s789s1p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    dk.startRound(s);
+    expect(s.phase).toBe('bao');
+    expect(s.window?.kind).toBe('bao');
+    expect(dk.legalActions(s, 0)?.bao).toBe(true);
+    expect(dk.legalActions(s, 1)).toBeNull();
+    const next = def.apply(s, 0, { type: 'bao', declare: true });
+    expect(next.players[0].declared).toBe(true);
+    expect(next.phase).toBe('play');
+    expect(next.window).toBeNull();
+  });
+
+  it('报胡后锁手：只能打摸上来的那张', () => {
+    const s = craft(['123s456s789s1p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s.players[0].declared = true;
+    s.turn = 0;
+    const drawn = s.players[0].hand[0];
+    s.drawnThisTurn = drawn.id;
+    const L = dk.legalActions(s, 0)!;
+    expect(L.discard).toEqual([drawn.id]);
+    expect(def.validate(s, 0, { type: 'discard', tile: drawn.id })).toBeNull();
+  });
+
+  it('报胡后不能碰，但可以杠', () => {
+    const s = craft(['111s22s33s44s55s', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s.players[0].declared = true;
+    s.wall = [tile('9p')];
+    dk._openClaims(s, 1, tile('1s'));
+    expect(s.window?.kind).toBe('claims');
+    expect(s.window!.options[0]).toContain('gang');
+    expect(s.window!.options[0]).not.toContain('peng');
+    const L = dk.legalActions(s, 0)!;
+    expect(L.peng).toBe(false);
+    expect(L.gang).toHaveLength(1);
+  });
+
+  it('报胡 +2 番叠加到和牌', () => {
+    const s = craft(['123s456s789s22p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s.players[0].declared = true;
+    s.turn = 0;
+    s.wall = [tile('9p')];
+    s.drawnThisTurn = s.players[0].hand[s.players[0].hand.length - 1].id;
+    const L = dk.legalActions(s, 0)!;
+    expect(L.hu).toBe(true);
+    const next = def.apply(s, 0, { type: 'hu' });
+    const win = next.players[0].won!;
+    const ids = win.score.items.map((i) => i.id);
+    expect(ids).toContain('baohu');
+    expect(win.score.fanRaw).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('dkg 请胡', () => {
+  const qingHand = '11s22s33s44s55s6p';
+
+  it('5 对自摸才能请胡，亮出的多余那张由请胡者自选', () => {
+    const s = craft([qingHand, '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s.turn = 0;
+    const sixP = s.players[0].hand.find((t) => mj.kindOf(t) === kind('6p'))!;
+    s.drawnThisTurn = sixP.id;
+    const L = dk.legalActions(s, 0)!;
+    expect(L.qing).toBe(true);
+    expect(L.hu).toBe(false);
+    expect(def.validate(s, 0, { type: 'qing', tile: sixP.id })).toBeNull();
+    const oneS = s.players[0].hand.find((t) => mj.kindOf(t) === kind('1s'))!;
+    expect(def.validate(s, 0, { type: 'qing', tile: oneS.id })).not.toBeNull();
+  });
+
+  it('他人弃牌时不能请胡，5 对只能碰或过', () => {
+    const s = craft(['11s22s44s55s99p', '147s258p369p1p', '147s258p369p1p']);
+    s.wall = [tile('5p')];
+    dk._openClaims(s, 1, tile('9p'));
+    const L = dk.legalActions(s, 0)!;
+    expect(L.qing).toBe(false);
+    expect(L.hu).toBe(false);
+    expect(L.peng).toBe(true);
+  });
+
+  it('无人能接时请胡成功：按自摸结算，请胡者离桌', () => {
+    const s = craft([qingHand, '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    s.turn = 0;
+    s.wall = [tile('9p')];
+    const sixP = s.players[0].hand.find((t) => mj.kindOf(t) === kind('6p'))!;
+    s.drawnThisTurn = sixP.id;
+    const next = def.apply(s, 0, { type: 'qing', tile: sixP.id });
+    expect(next.window).toBeNull();
+    const win = next.players[0].won!;
+    expect(win.viaQing).toBe(true);
+    expect(win.selfDrawn).toBe(true);
+    expect(win.score.skeleton).toBe('qing');
+    expect(win.score.items.some((i) => i.id === 'qing')).toBe(true);
+    const pays = next.ledger.filter((e) => e.clause === 'pay.qing');
+    expect(pays).toHaveLength(3);
+    for (const e of pays) {
+      expect(e.to).toBe(0); // 请胡成功按自摸：其余未胡者各付一份
+      expect(e.from).not.toBe(0);
+      expect(e.amount).toBe(win.score.points);
+    }
+  });
+
+  it('有人能接必须接（0 番也接）：接胡者 +1 番「接请」，请胡者继续打', () => {
+    const s = craft([qingHand, '123s456s789s6p', '147s258p369p1p', '147s258p369p1p']);
+    s.turn = 0;
+    s.wall = [tile('9p')];
+    const sixP = s.players[0].hand.find((t) => mj.kindOf(t) === kind('6p'))!;
+    s.drawnThisTurn = sixP.id;
+    const opened = def.apply(s, 0, { type: 'qing', tile: sixP.id });
+    expect(opened.window?.kind).toBe('qing');
+    expect(opened.window!.mustHu[1]).toBe(true);
+    expect(opened.window!.options[1]).toEqual(['hu']);
+    const L1 = dk.legalActions(opened, 1)!;
+    expect(L1.hu).toBe(true);
+    expect(L1.pass).toBe(false);
+
+    const after = def.apply(opened, 1, { type: 'hu' });
+    const win = after.players[1].won!;
+    expect(win.from).toBe(0);
+    expect(win.fromQing).toBe(true);
+    expect(win.score.items.some((i) => i.id === 'jieqing')).toBe(true);
+    expect(dk.describeScore(win.score)).toContain('接请');
+    expect(after.players[0].won).toBeNull();
+    expect(after.players[0].qingPending).toBe(true);
+    expect(after.players[0].hand).toHaveLength(10);
+    expect(after.players[0].qingTile).toBeNull();
+    expect(after.ledger.some((e) => e.clause === 'pay.qing' && e.from === 0)).toBe(true);
+  });
+});
+
+describe('dkg 抢杠', () => {
+  it('补杠开抢杠窗口；被抢则补杠不成立、记 +1 番', () => {
+    const pungMeld: dk.DkgMeld = {
+      type: 'pung',
+      kind: kind('5p'),
+      tiles: new Pool().tiles('555p'),
+      from: 2,
+    };
+    const s = craft([
+      dkgPlayer('5p123s456s99s', { melds: [pungMeld] }),
+      '123s456s789s5p',
+      '147s258p369p1p',
+      '147s258p369p1p',
+    ]);
+    s.wall = [tile('9p')];
+    s.turn = 0;
+    const five = s.players[0].hand.find((t) => mj.kindOf(t) === kind('5p'))!;
+    const L = dk.legalActions(s, 0)!;
+    expect(L.gang.some((g) => g.type === 'ba')).toBe(true);
+
+    const opened = def.apply(s, 0, { type: 'gang', tile: five.id });
+    expect(opened.window?.kind).toBe('rob');
+    expect(opened.players[0].melds[0].type).toBe('pung');
+
+    const after = def.apply(opened, 1, { type: 'hu' });
+    const win = after.players[1].won!;
+    expect(win.score.items.some((i) => i.id === 'qianggang')).toBe(true);
+    expect(after.players[0].melds[0].type).toBe('pung');
+    expect(after.ledger.some((e) => e.clause.startsWith('kong.'))).toBe(false);
+  });
+});
+
+describe('dkg 漏胡', () => {
+  it('弃胡后同番不能再胡，摸牌后解除', () => {
+    const s = craft(['222s555s888s5p', '147s258p369p1p', '147s258p369p1p']);
+    s.wall = [tile('9p'), tile('9p'), tile('9p')];
+    dk._openClaims(s, 1, tile('5p'));
+    expect(s.window!.options[0]).toContain('hu');
+    s.window!.decisions[0] = { type: 'pass' };
+    dk._resolveWindow(s);
+    const f = s.players[0].passFan;
+    expect(f).not.toBeNull();
+    expect(f!).toBeGreaterThan(0);
+    expect(dk.allowedHu(s.players[0], f!)).toBe(false);
+    expect(dk.allowedHu(s.players[0], f! + 1)).toBe(true);
+
+    // 同番再次打出 → 不再提供胡（无人可表态，窗口直接关闭）
+    dk._openClaims(s, 1, tile('5p'));
+    expect(s.window).toBeNull();
+
+    dk._draw(s, 0);
+    expect(s.players[0].passFan).toBeNull();
+  });
+});

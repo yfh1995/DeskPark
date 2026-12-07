@@ -2,7 +2,7 @@ import { Rng } from '../../core/rng';
 import type { Seat } from '../../core/types';
 import { countKinds, kindOf } from '../../mahjong/tiles';
 import type { Tile } from '../../mahjong/tiles';
-import { dkgWaits, setsNeeded } from './rules';
+import { dkgWaits, setsNeeded, totalOf } from './rules';
 import { createDkgTiles } from './tiles';
 import { canRon, evaluateHand, scoreOf, scoreWin } from './scoring';
 import type {
@@ -277,7 +277,8 @@ export function openClaims(state: DkgState, discarder: Seat, tile: Tile): void {
     w.required[s] = true;
     const opts: DkgClaimOpt[] = [];
     const v = winValue(state, p, tile, { selfDrawn: false, winKind: kind });
-    if (v && canRon(v) && allowedHu(p, v.fan)) opts.push('hu');
+    // 5 对 + 1 张只能请胡，不能直接点炮（定稿 §5.4）
+    if (v && v.skeleton === 'standard' && canRon(v) && allowedHu(p, v.fan)) opts.push('hu');
     const n = countOfKind(p.hand, kind);
     if (n === 3 && state.wall.length > 0) opts.push('gang');
     // 定稿 Q5：报胡后不允许碰（但可以杠）
@@ -719,11 +720,51 @@ export function endRound(state: DkgState, reason: DkgRoundResult['reason']): voi
   state.phase = roundsDone ? 'matchOver' : 'roundOver';
 }
 
-/** 开局：发牌后进入报胡窗口（S4 之前先直接进入 play） */
+/** 开局：发牌后进入报胡窗口（起手听牌者可声明，+2 番；定稿 Q5） */
 export function startRound(state: DkgState): void {
-  state.phase = 'play';
-  state.window = null;
   state.turn = state.dealer;
   state.drawnThisTurn = null;
+  state.dihuChance = false;
+  const w = newWindow(state, 'bao', []);
+  let any = false;
+  for (const s of seatsOf(state)) {
+    if (canDeclare(state, s)) {
+      w.required[s] = true;
+      w.options[s] = ['bao', 'pass'];
+      any = true;
+    } else {
+      w.options[s] = ['pass'];
+      w.decisions[s] = { type: 'pass' };
+    }
+  }
+  if (any) {
+    state.phase = 'bao';
+    state.window = w;
+    return;
+  }
+  state.phase = 'play';
+  state.window = null;
+}
+
+/**
+ * 报胡资格：起手无副露，且「打掉一张之后」能听牌。
+ * 非庄家起手 10 张本身就是等待形；庄家 11 张需要先打一张。
+ */
+export function canDeclare(state: DkgState, seat: Seat): boolean {
+  const p = state.players[seat];
+  if (p.won || p.melds.length > 0) return false;
+  const counts = countKinds(p.hand);
+  const total = totalOf(counts);
+  const waiting = setsNeeded(0) * 3 + 1;
+  if (total === waiting) return dkgWaits(counts, 0).length > 0;
+  if (total === waiting + 1) {
+    for (let k = 9; k <= 26; k++) {
+      if (counts[k] === 0) continue;
+      const c = [...counts];
+      c[k]--;
+      if (dkgWaits(c, 0).length > 0) return true;
+    }
+  }
+  return false;
 }
 
