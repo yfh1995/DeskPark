@@ -6,6 +6,7 @@ import {
   META_MAX_LENGTH,
   NON_REMEMBER_TTL_MS,
   SESSION_ID_BYTES,
+  SESSION_TOUCH_MIN_INTERVAL_MS,
   SLIDING_TTL_MS,
 } from './constants';
 import type { Session, User } from './model';
@@ -22,7 +23,8 @@ function truncateMeta(value: string | undefined): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0) return undefined;
-  return trimmed.slice(0, META_MAX_LENGTH);
+  // 按码点截断：slice(0, 100) 会把 emoji 劈成半个代理对，落盘后再读回来是乱码
+  return Array.from(trimmed).slice(0, META_MAX_LENGTH).join('');
 }
 
 /**
@@ -97,16 +99,21 @@ async function enforceSessionLimit(store: AuthStore, userId: string): Promise<vo
   for (const victim of overflow) await store.deleteSession(victim.id);
 }
 
-/** 登录成功后的入口：建会话 → 落库 → 淘汰超限的旧会话。 */
+/**
+ * 登录成功后的入口：建会话 → 落库 → 淘汰超限的旧会话。
+ * 整段进临界区，否则并发登录时每笔都看到「还没超 20」，最后会超过上限。
+ */
 export async function openSession(
   store: AuthStore,
   user: User,
   opts: CreateSessionOptions,
 ): Promise<Session> {
-  const session = createSession(user, opts);
-  await store.upsertSession(session);
-  await enforceSessionLimit(store, user.id);
-  return session;
+  return store.withLock(async () => {
+    const session = createSession(user, opts);
+    await store.upsertSession(session);
+    await enforceSessionLimit(store, user.id);
+    return session;
+  });
 }
 
 /** 吊销某用户的会话；exceptId 用于「改密时保留当前这条」。 */
@@ -137,8 +144,11 @@ export async function authenticate(
   // 显式收窄，isSessionValid 只是布尔判定
   if (user === undefined) return undefined;
   if (!isSessionValid(session, user, now)) return undefined;
+
   const refreshed = touchSession(session, now);
-  if (refreshed.expiresAt !== session.expiresAt || refreshed.lastSeenAt !== session.lastSeenAt) {
+  // 节流：每个连接都整份重写 auth.json 没有意义，磁盘最多每 60 秒跟一次。
+  // 内存里的返回值始终是续期后的，调用方拿到的有效期不受节流影响。
+  if (now - session.lastSeenAt >= SESSION_TOUCH_MIN_INTERVAL_MS) {
     await store.upsertSession(refreshed);
   }
   return { user, session: refreshed };

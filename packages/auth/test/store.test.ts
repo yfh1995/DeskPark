@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -151,6 +151,22 @@ describe('文件格式错误', () => {
     await expect(store.load()).rejects.toThrow(/合法 JSON/);
   });
 
+  it('用户名重复的库视为损坏，拒绝加载', async () => {
+    const user = fakeUser({ id: 'id-a', username: 'dup' });
+    await writeFile(
+      join(dir, AUTH_FILE_NAME),
+      JSON.stringify({
+        version: 1,
+        users: [user, { ...user, id: 'id-b' }],
+        sessions: [],
+        invites: [],
+      }),
+      'utf8',
+    );
+    const store = createFileStore(dir);
+    await expect(store.load()).rejects.toThrow(/用户名重复/);
+  });
+
   it('结构不合法的记录报错', async () => {
     await writeFile(
       join(dir, AUTH_FILE_NAME),
@@ -159,5 +175,74 @@ describe('文件格式错误', () => {
     );
     const store = createFileStore(dir);
     await expect(store.load()).rejects.toThrow(/users/);
+  });
+});
+describe('存储的一致性边界', () => {
+  it('upsert 之后修改调用方对象不会污染已落库的记录', async () => {
+    const store = createFileStore(dir);
+    await store.load();
+    const user = makeUser(0);
+    await store.upsertUser(user);
+    user.displayName = '被就地改名';
+    user.username = 'mutated';
+
+    expect(store.getUser('id-user0')?.displayName).toBe('user0');
+    expect(store.getUserByName('mutated')).toBeUndefined();
+    expect(store.getUserByName('user0')?.id).toBe('id-user0');
+  });
+
+  it('用户名在同一库里重复时拒绝写入（大小写不敏感）', async () => {
+    const store = createFileStore(dir);
+    await store.load();
+    await store.upsertUser(makeUser(0));
+    await expect(store.upsertUser(fakeUser({ id: 'other-id', username: 'USER0' }))).rejects.toThrow(
+      /用户名|username/i,
+    );
+    expect(store.listUsers()).toHaveLength(1);
+  });
+
+  it('已存在的目录不会被强制改成 0700', async () => {
+    const shared = join(dir, 'shared');
+    await mkdir(shared, { recursive: true, mode: 0o755 });
+    await chmod(shared, 0o755);
+
+    const store = createFileStore(shared);
+    await store.load();
+    await store.upsertUser(makeUser(0));
+
+    expect((await stat(shared)).mode & 0o777).toBe(0o755);
+    expect((await stat(join(shared, AUTH_FILE_NAME))).mode & 0o777).toBe(0o600);
+  });
+
+  it('withLock 回调抛错后队列不被毒化', async () => {
+    const store = createFileStore(dir);
+    await store.load();
+    await expect(
+      store.withLock(() => {
+        throw new Error('故意失败');
+      }),
+    ).rejects.toThrow('故意失败');
+
+    await store.upsertUser(makeUser(0));
+    expect(store.listUsers()).toHaveLength(1);
+    expect(await store.withLock(() => 'ok')).toBe('ok');
+  });
+
+  it('withLock 内的读写串行执行，且可安全调用写方法', async () => {
+    const store = createFileStore(dir);
+    await store.load();
+    const order: string[] = [];
+
+    await Promise.all([
+      store.withLock(async () => {
+        order.push('lock:start');
+        await store.upsertUser(makeUser(0));
+        order.push('lock:end');
+      }),
+      store.upsertUser(makeUser(1)),
+    ]);
+
+    expect(order).toEqual(['lock:start', 'lock:end']);
+    expect(store.listUsers()).toHaveLength(2);
   });
 });

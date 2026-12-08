@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DAY_MS, T0, createMemoryStore, fakeUser } from './helpers';
+import { DAY_MS, T0, createMemoryStore, fakeUser, withWriteLatency } from './helpers';
 import {
   ABSOLUTE_TTL_MS,
   HOUR_MS,
@@ -106,6 +106,17 @@ describe('会话数量上限与吊销', () => {
     expect(store.getSession(created[0].id)).toBeUndefined();
   });
 
+  it('并发登录后会话数仍不超过上限', async () => {
+    const store = withWriteLatency(createMemoryStore(), 2);
+    await store.load();
+    await Promise.all(
+      Array.from({ length: MAX_SESSIONS_PER_USER + 10 }, (_, i) =>
+        openSession(store, user, { now: T0 + i, remember: true }),
+      ),
+    );
+    expect(store.listSessionsOf(user.id).length).toBeLessThanOrEqual(MAX_SESSIONS_PER_USER);
+  });
+
   it('吊销保留 exceptId，其余全部失效', async () => {
     const store = createMemoryStore();
     await store.load();
@@ -169,5 +180,52 @@ describe('再次连接时的校验与续期', () => {
     const bare = createSession(user, { now: T0, remember: true, ip: '   ', ua: '' });
     expect(bare.ip).toBeUndefined();
     expect(bare.ua).toBeUndefined();
+  });
+});
+describe('落盘节流与审计字段截断', () => {
+  it('60 秒内的重复连接不重复写盘，超过间隔才落盘', async () => {
+    const store = createMemoryStore();
+    await store.load();
+    await store.upsertUser(user);
+    const session = await openSession(store, user, { now: T0, remember: false });
+
+    // 30 秒后再连接：内存里的会话被更新，但库里的记录保持不动（节流）
+    const early = await authenticate(store, session.id, T0 + 30_000);
+    expect(early?.session.lastSeenAt).toBe(T0 + 30_000);
+    expect(store.getSession(session.id)?.lastSeenAt).toBe(T0);
+
+    // 超过节流间隔：落库
+    const late = await authenticate(store, session.id, T0 + 90_000);
+    expect(late?.session.lastSeenAt).toBe(T0 + 90_000);
+    expect(store.getSession(session.id)?.lastSeenAt).toBe(T0 + 90_000);
+  });
+
+  it('记住我的会话在节流窗口内也不会把过期时间写花', async () => {
+    const store = createMemoryStore();
+    await store.load();
+    await store.upsertUser(user);
+    const session = await openSession(store, user, { now: T0, remember: true });
+
+    const early = await authenticate(store, session.id, T0 + 30_000);
+    expect(early?.session.expiresAt).toBe(T0 + 30_000 + SLIDING_TTL_MS);
+    // 库里仍是首次登录时的 7 天，60 秒内不写盘
+    expect(store.getSession(session.id)?.expiresAt).toBe(session.expiresAt);
+  });
+
+  it('审计字段按码点截断，不劈开代理对', () => {
+    const session = createSession(user, {
+      now: T0,
+      remember: true,
+      ua: `a${'😀'.repeat(60)}`,
+    });
+    expect(session.ua).toBeDefined();
+    const ua = session.ua ?? '';
+    expect(Array.from(ua).length).toBeLessThanOrEqual(100);
+    // 没有落单的代理项（ES2023 lib 没有 String#isWellFormed，这里自己判）
+    const lone = Array.from(ua).some((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return char.length === 1 && code >= 0xd800 && code <= 0xdfff;
+    });
+    expect(lone).toBe(false);
   });
 });

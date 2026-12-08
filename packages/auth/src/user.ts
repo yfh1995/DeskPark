@@ -112,6 +112,12 @@ export async function registerUser(
   const code = (options.inviteCode ?? '').trim();
   if (mode === 'invite' && code.length === 0) return { ok: false, reason: 'invite_required' };
 
+  // 先用纯函数预检邀请码：坏码/已用/过期不必白烧一次 scrypt（约 200ms/次）
+  if (code.length > 0) {
+    const precheck = consumeInvite(store.listInvites(), code, 'precheck', now);
+    if (!precheck.ok) return { ok: false, reason: 'invite_invalid', detail: precheck.reason };
+  }
+
   const created = await createUser(input, now);
   if (!created.ok) {
     const reason: RegisterFailure =
@@ -122,17 +128,21 @@ export async function registerUser(
   }
   const user = created.value;
 
-  // 先核销（纯函数），确认邀请码可用后再落库，避免坏码白建号
-  let consumedInvite: Invite | undefined;
-  if (code.length > 0) {
-    const result = consumeInvite(store.listInvites(), code, user.id, now);
-    if (!result.ok) return { ok: false, reason: 'invite_invalid', detail: result.reason };
-    consumedInvite = result.invites.find((item) => item.usedBy === user.id);
-  }
-
-  await store.upsertUser(user);
-  if (consumedInvite) await store.upsertInvite(consumedInvite);
-  return { ok: true, user };
+  // 哈希在锁外（慢），查重与核销在锁内（快）：
+  // 并发注册同名用户时只有一个能落库，并发使用同一邀请码时只有一次能核销。
+  return store.withLock<RegisterResult>(async () => {
+    if (store.getUserByName(user.username) !== undefined) {
+      return { ok: false, reason: 'username_taken' };
+    }
+    if (code.length > 0) {
+      const claimed = consumeInvite(store.listInvites(), code, user.id, now);
+      if (!claimed.ok) return { ok: false, reason: 'invite_invalid', detail: claimed.reason };
+      const invite: Invite | undefined = claimed.invites.find((item) => item.usedBy === user.id);
+      if (invite !== undefined) await store.upsertInvite(invite);
+    }
+    await store.upsertUser(user);
+    return { ok: true, user };
+  });
 }
 
 /** 登录成功时更新 lastLoginAt。 */
@@ -178,7 +188,10 @@ export async function changePassword(
   if (!check.ok) return check;
 
   const next: User = { ...user, pw: await hashPassword(check.value) };
-  await store.upsertUser(next);
-  await revokeUserSessions(store, user.id, options.keepSessionId);
-  return { ok: true, value: next };
+  // 改密与吊销必须成对生效：中间不能插进一次用旧密码完成的登录
+  return store.withLock<Validation<User>>(async () => {
+    await store.upsertUser(next);
+    await revokeUserSessions(store, user.id, options.keepSessionId);
+    return { ok: true, value: next };
+  });
 }

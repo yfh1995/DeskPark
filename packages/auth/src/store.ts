@@ -31,6 +31,14 @@ export interface AuthStore {
   sweep(now: number): Promise<number>;
   listInvites(): Invite[];
   upsertInvite(invite: Invite): Promise<void>;
+  /**
+   * 在串行写队列的临界区内执行回调：同一时刻只有一段临界区在跑，用于「先查后写」的复合操作
+   * （注册时检查重名、核销邀请码），否则并发下会两条都写成功。
+   * 回调内可以安全调用本 store 的写方法（内联执行，不会自我等待）。
+   * 注意内联是全局开关：临界区内其它来源的写也会并入本次临界区。这只会让临界区变长，
+   * 不会丢写——每次落盘写的都是当时完整的内存快照。
+   */
+  withLock<T>(task: () => Promise<T> | T): Promise<T>;
 }
 
 /** 只读账号 + 写入账号的窄接口，卡 B 可按需注入。 */
@@ -167,8 +175,12 @@ export function createFileStore(dir: string): AuthStore {
     };
   }
 
+  /** 临界区标记：进入 withLock 回调后，写操作改为内联执行，避免自己等自己。 */
+  let lockHeld = false;
+
   /** 串行队列：前一个任务失败也必须继续跑后面的任务。 */
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
+    if (lockHeld) return Promise.resolve().then(task);
     const run = tail.then(task, task);
     tail = run.then(
       () => undefined,
@@ -178,8 +190,10 @@ export function createFileStore(dir: string): AuthStore {
   }
 
   async function flush(): Promise<void> {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await chmod(dir, 0o700).catch(() => undefined);
+    // mkdir 返回「本次真正创建的第一层目录」；目录已存在时不再动它的权限，
+    // 免得把一个共用的数据目录（如 /data）改成 0700 影响同机其它进程。
+    const created = await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (created !== undefined) await chmod(dir, 0o700).catch(() => undefined);
     const tmp = join(
       dir,
       `.${AUTH_FILE_NAME}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
@@ -209,11 +223,15 @@ export function createFileStore(dir: string): AuthStore {
     sessions.clear();
     invites.clear();
     for (const user of data.users) {
-      users.set(user.id, user);
-      usersByName.set(user.username, user.id);
+      const key = normalizeUsername(user.username);
+      if (usersByName.has(key)) {
+        throw new Error(`${AUTH_FILE_NAME} 结构非法：用户名重复 ${key}`);
+      }
+      users.set(user.id, { ...user });
+      usersByName.set(key, user.id);
     }
-    for (const session of data.sessions) sessions.set(session.id, session);
-    for (const invite of data.invites) invites.set(invite.code, invite);
+    for (const session of data.sessions) sessions.set(session.id, { ...session });
+    for (const invite of data.invites) invites.set(invite.code, { ...invite });
     loaded = true;
   }
 
@@ -259,10 +277,22 @@ export function createFileStore(dir: string): AuthStore {
     async upsertUser(user: User): Promise<void> {
       await enqueue(async () => {
         ensureLoaded();
+        const key = normalizeUsername(user.username);
+        // 落库的用户名必须是归一化后的形态，否则索引与数据会分叉
+        if (key !== user.username) {
+          throw new Error(`用户名必须是小写归一化后的形式：${user.username}`);
+        }
+        const owner = usersByName.get(key);
+        if (owner !== undefined && owner !== user.id) {
+          throw new Error(`用户名已被占用：${key}`);
+        }
         const previous = users.get(user.id);
-        if (previous && previous.username !== user.username) usersByName.delete(previous.username);
-        users.set(user.id, user);
-        usersByName.set(user.username, user.id);
+        if (previous !== undefined && normalizeUsername(previous.username) !== key) {
+          usersByName.delete(normalizeUsername(previous.username));
+        }
+        // 存副本：调用方之后就地修改自己的对象，不应该悄悄改掉内存里的库
+        users.set(user.id, { ...user });
+        usersByName.set(key, user.id);
         await flush();
       });
     },
@@ -280,7 +310,7 @@ export function createFileStore(dir: string): AuthStore {
     async upsertSession(session: Session): Promise<void> {
       await enqueue(async () => {
         ensureLoaded();
-        sessions.set(session.id, session);
+        sessions.set(session.id, { ...session });
         await flush();
       });
     },
@@ -329,8 +359,20 @@ export function createFileStore(dir: string): AuthStore {
     async upsertInvite(invite: Invite): Promise<void> {
       await enqueue(async () => {
         ensureLoaded();
-        invites.set(invite.code, invite);
+        invites.set(invite.code, { ...invite });
         await flush();
+      });
+    },
+
+    async withLock<T>(task: () => Promise<T> | T): Promise<T> {
+      return enqueue(async () => {
+        const wasHeld = lockHeld;
+        lockHeld = true;
+        try {
+          return await task();
+        } finally {
+          lockHeld = wasHeld;
+        }
       });
     },
   };

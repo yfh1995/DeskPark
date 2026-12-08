@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DAY_MS, T0, createMemoryStore } from './helpers';
+import { DAY_MS, T0, createMemoryStore, withWriteLatency } from './helpers';
 import { createInvites } from '../src/invite';
 import { verifyPassword } from '../src/password';
 import {
@@ -234,5 +234,70 @@ describe('改密与禁用', () => {
 
     const disabled = await setDisabled(store, created.user, true);
     expect(isSessionValid(session, disabled, T0 + 1000)).toBe(false);
+  });
+});
+describe('注册的并发与原子性', () => {
+  it('同一用户名并发注册只能成功一次，不会落成两条同名记录', async () => {
+    const store = createMemoryStore();
+    await store.load();
+
+    const names = ['race', 'RACE', 'Race', 'rAcE'];
+    const results = await Promise.all(
+      names.map((username) =>
+        registerUser(store, { username, password: 'good-password' }, { mode: 'open', now: T0 }),
+      ),
+    );
+
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.find((result) => !result.ok)).toEqual({
+      ok: false,
+      reason: 'username_taken',
+    });
+    expect(store.listUsers()).toHaveLength(1);
+  });
+
+  it('同一个邀请码并发注册只能被核销一次', async () => {
+    // 给写操作加 40ms 延迟：真实文件存储本来就有 IO 窗口，竞态不能靠"够快"侥幸躲过
+    const store = withWriteLatency(createMemoryStore(), 40);
+    await store.load();
+    const [invite] = createInvites(1, T0);
+    await store.upsertInvite(invite);
+
+    const racers = ['racer1', 'racer2', 'racer3', 'racer4'];
+    const results = await Promise.all(
+      racers.map((username) =>
+        registerUser(
+          store,
+          { username, password: 'good-password' },
+          { mode: 'invite', inviteCode: invite.code, now: T0 },
+        ),
+      ),
+    );
+
+    const winners = results.filter((result) => result.ok);
+    expect(winners).toHaveLength(1);
+    for (const lost of results.filter((result) => !result.ok)) {
+      expect(lost).toEqual({ ok: false, reason: 'invite_invalid', detail: 'used' });
+    }
+    expect(store.listUsers()).toHaveLength(1);
+    expect(store.listInvites()[0].usedBy).toBeDefined();
+    const winner = winners[0];
+    if (winner.ok) expect(store.listInvites()[0].usedBy).toBe(winner.user.id);
+  });
+
+  it('邀请码无效时不建号、不核销，库保持原样', async () => {
+    const store = createMemoryStore();
+    await store.load();
+    const [invite] = createInvites(1, T0);
+    await store.upsertInvite(invite);
+
+    const result = await registerUser(
+      store,
+      { username: 'cheap', password: 'good-password' },
+      { mode: 'invite', inviteCode: 'ZZZZZZZZ', now: T0 },
+    );
+    expect(result).toEqual({ ok: false, reason: 'invite_invalid', detail: 'not_found' });
+    expect(store.listUsers()).toEqual([]);
+    expect(store.listInvites()[0].usedBy).toBeUndefined();
   });
 });

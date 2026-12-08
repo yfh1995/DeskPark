@@ -18,6 +18,12 @@ export const NON_REMEMBER_TTL_MS = 12 * HOUR_MS;
 /** 单用户活跃会话上限，超出时淘汰最久未使用的一条。 */
 export const MAX_SESSIONS_PER_USER = 20;
 
+/**
+ * 落盘节流：再次连接时内存里的会话总是被续期，但磁盘记录最多每 60 秒写一次。
+ * 否则每个 WS 连接/页面请求都会整份重写 auth.json。
+ */
+export const SESSION_TOUCH_MIN_INTERVAL_MS = 60 * SECOND_MS;
+
 export const USERNAME_MIN_LENGTH = 3;
 export const USERNAME_MAX_LENGTH = 20;
 /** 用户名统一小写后必须满足：仅 [a-z0-9_-]。 */
