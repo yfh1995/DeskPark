@@ -1,6 +1,6 @@
 import { Rng } from '../../core/rng';
 import type { Seat } from '../../core/types';
-import { countKinds, kindOf } from '../../mahjong/tiles';
+import { countKinds, kindOf, sortTiles } from '../../mahjong/tiles';
 import type { Tile } from '../../mahjong/tiles';
 import { dkgWaits, setsNeeded, totalOf } from './rules';
 import { createDkgTiles } from './tiles';
@@ -379,7 +379,7 @@ export function ronWins(
       fromQing,
       dibao,
     });
-    const score = scoreWin(v, ctx, state.options);
+    const score = scoreWin(v, ctx, state.options, 1);
     p.won = {
       seat: s,
       group,
@@ -417,7 +417,9 @@ export function selfDrawWin(state: DkgState, seat: Seat, opts: { viaQing?: boole
   const ctx = winContext(state, p, { selfDrawn: true, viaQing: opts.viaQing });
   ctx.tianhu = tianhu;
   ctx.dihu = state.dihuChance;
-  const score = scoreWin(v, ctx, state.options);
+  // 自摸由每一家未胡者各付一份，付家人数 = 除自己外的未胡者数量
+  const payers = others(state, seat).filter((s) => !state.players[s].won);
+  const score = scoreWin(v, ctx, state.options, payers.length);
   const group = ++state.groups;
   const tile =
     (state.drawnThisTurn !== null ? p.hand.find((t) => t.id === state.drawnThisTurn) : undefined) ??
@@ -449,9 +451,25 @@ export function selfDrawWin(state: DkgState, seat: Seat, opts: { viaQing?: boole
 // ---------------------------------------------------------------------------
 // 窗口结算
 
+/**
+ * 报胡窗口结束：它没有弃牌者、也没有牌张（`source` / `tile` 恒为 null），
+ * 结束方式只有「交回庄家进入打牌阶段」一种，与弃牌窗口的结算路径完全无关。
+ */
+export function closeBaoWindow(state: DkgState): void {
+  state.window = null;
+  state.phase = 'play';
+  state.turn = state.dealer;
+  state.drawnThisTurn = null;
+}
+
 export function resolveWindow(state: DkgState): void {
   const w = state.window;
   if (!w) return;
+  // 报胡窗口必须早退：走到下面会拿 source = null 去 closeDiscarderKong → players[null] 崩溃
+  if (w.kind === 'bao') {
+    closeBaoWindow(state);
+    return;
+  }
   const source = w.source!;
   const tile = w.tile!;
   const order = others(state, source);
@@ -631,7 +649,7 @@ export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
     c[k]++;
     const v = evaluateHand(c, shapes, { selfDrawn: false, winKind: k });
     if (!v || v.skeleton !== 'standard') continue;
-    if (!best || v.fan < best.fan) best = { seat, kind: k, fan: v.fan };
+    if (!best || v.fan < best.fan) best = { seat, kind: k, fan: v.fan, items: v.items };
   }
   return best;
 }
@@ -700,7 +718,8 @@ export function endRound(state: DkgState, reason: DkgRoundResult['reason']): voi
     deltas,
     ting,
     notReady,
-    hands: state.players.map((p) => [...p.hand]),
+    // 结算手牌统一按「条→筒、各自 1→9」排序，界面直接渲染即可
+    hands: state.players.map((p) => sortTiles(p.hand)),
     nextDealer: nextDealerOf(state, state.ledger),
   };
   state.history.push({

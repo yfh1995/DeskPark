@@ -33,7 +33,9 @@ export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
     L.bao = opts.includes('bao');
     L.hu = opts.includes('hu');
     L.peng = opts.includes('peng');
-    L.pass = opts.includes('pass');
+    // 报胡窗口只有「报 / 不报」两种表态：不报走 `{ type: 'bao', declare: false }`。
+    // 放行 pass 会走进弃牌窗口的结算路径（source 为 null）而崩溃。
+    L.pass = w.kind !== 'bao' && opts.includes('pass');
     if (opts.includes('gang') && w.tile) L.gang = [{ tile: w.tile.id, type: 'zhi' }];
     return L;
   }

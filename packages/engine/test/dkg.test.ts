@@ -239,6 +239,7 @@ describe('dkg 计分（2^番、封顶、底分 1）', () => {
         fromQing: false,
       },
       opts,
+      1,
     );
     expect(score.points).toBe(1);
   });
@@ -257,7 +258,7 @@ describe('dkg 计分（2^番、封顶、底分 1）', () => {
       viaQing: false,
       fromQing: true,
     };
-    const s = dk.scoreWin(v, ctx, { ...def.defaultOptions, fanCap: 0 });
+    const s = dk.scoreWin(v, ctx, { ...def.defaultOptions, fanCap: 0 }, 1);
     const ids = s.items.map((it) => it.id);
     expect(ids).toContain('baohu');
     expect(ids).toContain('jieqing');
@@ -283,6 +284,7 @@ describe('dkg 计分（2^番、封顶、底分 1）', () => {
         fromQing: false,
       },
       { ...def.defaultOptions, fanCap: 0 },
+      1,
     );
     const ids = s.items.map((it) => it.id);
     expect(ids).toContain('tianhu');
@@ -307,6 +309,7 @@ describe('dkg 计分（2^番、封顶、底分 1）', () => {
         fromQing: false,
       },
       { ...def.defaultOptions, fanCap: 3 },
+      1,
     );
     expect(s.fanRaw).toBeGreaterThanOrEqual(6);
     expect(s.fanCharged).toBe(3);
@@ -349,7 +352,7 @@ function fakeWin(seat: number, group = 1): dk.DkgWin {
     from: null,
     viaQing: false,
     fromQing: false,
-    score: { skeleton: 'standard', items: [], fanRaw: 0, fanCharged: 0, points: 0 },
+    score: { skeleton: 'standard', items: [], fanRaw: 0, fanCharged: 0, points: 0, payers: 1 },
   };
 }
 
@@ -650,6 +653,29 @@ describe('dkg 报胡', () => {
     expect(ids).toContain('baohu');
     expect(win.score.fanRaw).toBeGreaterThanOrEqual(2);
   });
+
+  it('报胡窗口不放行 pass；旧客户端直接下发 pass 也不会崩（回归）', () => {
+    const s = craft(['123s456s789s1p', '147s258p369p1p', '147s258p369p1p', '147s258p369p1p']);
+    dk.startRound(s);
+    expect(s.phase).toBe('bao');
+    expect(s.window?.kind).toBe('bao');
+    expect(s.window?.source).toBeNull();
+    const L = dk.legalActions(s, 0)!;
+    expect(L.bao).toBe(true);
+    expect(L.pass).toBe(false);
+    expect(def.validate(s, 0, { type: 'pass' })).not.toBeNull();
+    // 不报的唯一合法说法是 { type: 'bao', declare: false }
+    expect(def.validate(s, 0, { type: 'bao', declare: false })).toBeNull();
+
+    // 绕过 validate 的老脚本/旧客户端：pass 仍必须安全收尾，
+    // 不得再抛 "Cannot set properties of undefined (setting 'afterKong')"
+    expect(() => def.apply(s, 0, { type: 'pass' })).not.toThrow();
+    const next = def.apply(s, 0, { type: 'pass' });
+    expect(next.window).toBeNull();
+    expect(next.phase).toBe('play');
+    expect(next.turn).toBe(next.dealer);
+    expect(next.drawnThisTurn).toBeNull();
+  });
 });
 
 describe('dkg 请胡', () => {
@@ -867,3 +893,81 @@ describe('dkg 电脑玩家与出牌记录', () => {
 function qingHandOf(): string {
   return '11s22s33s44s55s6p';
 }
+
+// ---------------------------------------------------------------------------
+// 断卡钩修复（2/4）：自摸付家人数、查叫番型项
+
+describe('dkg 自摸付家人数（5a）与查叫番型项（6）', () => {
+  const filler = '147s258p369p1p';
+
+  function selfDraw(hands: dk.DkgPlayer[]): dk.DkgState {
+    const s = craft(hands);
+    s.wall = [tile('9p')];
+    s.drawnThisTurn = s.players[0].hand[s.players[0].hand.length - 1].id;
+    dk._selfDrawWin(s, 0);
+    return s;
+  }
+
+  it('自摸 payers = 除自己外的未胡者数量，账本仍是逐家各付一份', () => {
+    const s = selfDraw([
+      dkgPlayer('123s456s789s22p'),
+      dkgPlayer(filler),
+      dkgPlayer(filler),
+      dkgPlayer(filler),
+    ]);
+    const win = s.players[0].won!;
+    expect(win.selfDrawn).toBe(true);
+    expect(win.score.payers).toBe(3);
+    const zimo = s.ledger.filter((e) => e.clause === 'pay.zimo');
+    expect(zimo).toHaveLength(3);
+    for (const e of zimo) expect(e.amount).toBe(win.score.points);
+    expect(dk.deltasOf(s.ledger, 4)).toEqual([
+      win.score.points * 3,
+      -win.score.points,
+      -win.score.points,
+      -win.score.points,
+    ]);
+  });
+
+  it('已胡者不付自摸分：payers 随未胡人数下降', () => {
+    const s = selfDraw([
+      dkgPlayer('123s456s789s22p'),
+      dkgPlayer(filler, { won: fakeWin(1) }),
+      dkgPlayer(filler),
+      dkgPlayer(filler),
+    ]);
+    const win = s.players[0].won!;
+    expect(win.score.payers).toBe(2);
+    expect(s.ledger.filter((e) => e.clause === 'pay.zimo')).toHaveLength(2);
+  });
+
+  it('点炮 payers 恒为 1（不分摊）', () => {
+    const s = craft(['123s456s789s1p', '123s456s789s2p', filler, filler]);
+    dk._ronWins(s, [1], 0, new Pool().tiles('2p')[0], { robbing: false, afterKong: false });
+    const win = s.players[1].won!;
+    expect(win).not.toBeNull();
+    expect(win.selfDrawn).toBe(false);
+    expect(win.score.payers).toBe(1);
+    expect(s.ledger.filter((e) => e.clause === 'pay.dianpao')).toHaveLength(1);
+  });
+
+  it('查叫带出听牌者的牌型与加番项（items 与 fan 同源）', () => {
+    // 0 番最小番：听 2p 时平胡（无断幺九、无硬卡）
+    const s = craft(['456s789s55p34p', filler, filler, filler]);
+    const { ting } = dk._settle(s);
+    expect(ting).toHaveLength(1);
+    expect(ting[0].seat).toBe(0);
+    expect(ting[0].fan).toBe(0);
+    expect(ting[0].items.map((it) => it.id)).toEqual(['pinghu']);
+    expect(ting[0].items.reduce((a, b) => a + b.fan, 0)).toBe(ting[0].fan);
+  });
+
+  it('查叫的最小番若不是 0 番，items 同样跟着最小番走', () => {
+    // 清一色听 1s：2 番起（456s 的硬卡只在自摸或胡 5 时才算，这里的叫不是 5）
+    const s = craft(['123s456s789s1s', filler, filler, filler]);
+    const t = dk.tingMinFan(s, 0)!;
+    expect(t.kind).toBe(kind('1s'));
+    expect(t.fan).toBe(2);
+    expect(t.items).toEqual([{ id: 'qingyise', fan: 2 }]);
+  });
+});

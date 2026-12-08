@@ -3,6 +3,7 @@ import { Rng } from '../../core/rng';
 import type { GameDefinition } from '../../core/types';
 import { countKinds, kindOf, sortTiles, tileOf } from '../../mahjong/tiles';
 import {
+  closeBaoWindow,
   deal,
   deltasOf,
   draw,
@@ -241,12 +242,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
         } else {
           pushEvent(state, { type: 'bao', seat, declare: false });
         }
-        if (windowDone(w)) {
-          state.window = null;
-          state.phase = 'play';
-          state.turn = state.dealer;
-          state.drawnThisTurn = null;
-        }
+        if (windowDone(w)) closeBaoWindow(state);
         return state;
       }
       case 'qing': {

@@ -103,6 +103,11 @@ export interface WinScore {
   fanRaw: number;
   fanCharged: number;
   points: number;
+  /**
+   * 付家人数：自摸 = 除自己外的**未胡者**数量（每家各付 `points`），点炮恒为 1。
+   * 仅用于展示「单家 × 人数 = 总进分」；账本金额与 roundDeltas 仍由 ledger 逐条累加。
+   */
+  payers: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +230,8 @@ export interface TingEntry {
   kind: number;
   /** 查叫赔付按最小番 */
   fan: number;
+  /** 该最小番对应的牌型与加番项（展示用，与 `fan` 同源） */
+  items: FanItem[];
 }
 
 export interface DkgRoundResult {

@@ -136,8 +136,18 @@ export function evaluateHand(
   return best;
 }
 
-/** 加上过程番（报胡、天胡、抢杠、杠上花……），得到最终番数与分数 */
-export function scoreWin(value: HandValue, ctx: WinContext, opts: DkgOptions): WinScore {
+/**
+ * 加上过程番（报胡、天胡、抢杠、杠上花……），得到最终番数与分数。
+ *
+ * `payers` 是付家人数：自摸时由 `flow.selfDrawWin` 传入「除自己外的未胡者数量」
+ * （每家各付 `points`），点炮恒为 1。它只用于展示，不参与任何金额计算。
+ */
+export function scoreWin(
+  value: HandValue,
+  ctx: WinContext,
+  opts: DkgOptions,
+  payers: number,
+): WinScore {
   const items: FanItem[] = [...value.items];
   const add = (id: AddFanId) => {
     const fan = ADD_FAN[id];
@@ -161,6 +171,7 @@ export function scoreWin(value: HandValue, ctx: WinContext, opts: DkgOptions): W
     fanRaw,
     fanCharged,
     points: scoreOf(fanRaw, opts.fanCap),
+    payers: Math.max(1, payers),
   };
 }
 
