@@ -1,4 +1,5 @@
 import { getGame } from '@park/engine';
+import type { AnyGame } from '@park/engine';
 import { Bot, Check, ChevronLeft, Copy, Crown, Link2, Plus, UserMinus, X } from 'lucide-react';
 import { Suspense, useEffect, useState } from 'react';
 import { ChatPanel } from '../components/Chat';
@@ -12,6 +13,34 @@ import { navigate, roomLink } from '../lib/router';
 import { OptionsForm, PlayerCountField } from './SetupSheet';
 import { TableShell } from './TableShell';
 import './room.css';
+
+/**
+ * 把当前对局设置压成只读摘要，例如「封顶 4 番 · 8 盘 · 不自摸加番 · 晒太阳」。
+ * 全部取自 def.optionFields 与 room.options，不写死任何玩法字段。
+ */
+export function describeOptions(def: AnyGame, options: Record<string, unknown>): string[] {
+  const parts: string[] = [];
+  for (const f of def.optionFields) {
+    const value = options[f.key];
+    if (f.type === 'toggle') {
+      parts.push(value ? f.label : `不${f.label}`);
+      continue;
+    }
+    const choice = f.choices.find((c) => String(c.value) === String(value));
+    if (!choice) continue;
+    // 选项文案自身已带字段名（「盘数」→「8 盘」）就不重复前缀，否则补上（「封顶」→「封顶 4 番」）
+    const selfExplained = [...f.label].some(
+      (ch) => /\p{Script=Han}/u.test(ch) && choice.label.includes(ch),
+    );
+    parts.push(selfExplained ? choice.label : `${f.label} ${choice.label}`);
+  }
+  return parts;
+}
+
+/** 人数摘要，与 PlayerCountField 的可见条件一致：可选人数才显示 */
+function describeSeats(def: AnyGame, seats: number): string {
+  return def.meta.minPlayers === def.meta.maxPlayers ? '' : `${seats} 人`;
+}
 
 export function OnlineRoom({ code }: { code: string }) {
   const net = useOnline();
@@ -83,8 +112,10 @@ function WaitingRoom() {
   const you = net.you!;
   const def = getGame(room.gameId)!;
   const [copied, setCopied] = useState<'code' | 'link' | null>(null);
+  const [editing, setEditing] = useState(false);
   const isHost = you.isHost;
   const filled = room.seats.filter((s) => s.kind !== 'empty').length;
+  const summary = describeOptions(def, room.options);
 
   const copy = async (what: 'code' | 'link') => {
     const ok = await copyText(what === 'code' ? room.code : roomLink(room.code));
@@ -222,20 +253,39 @@ function WaitingRoom() {
 
       <section className="room__options">
         <h3>
-          对局设置<small>{isHost ? '房主可修改' : '仅房主可修改'}</small>
+          对局设置
+          {isHost ? (
+            <button
+              type="button"
+              className="room__options-edit"
+              aria-expanded={editing}
+              onClick={() => setEditing((v) => !v)}
+            >
+              {editing ? '收起' : '修改'}
+            </button>
+          ) : (
+            <small>仅房主可修改</small>
+          )}
         </h3>
-        <PlayerCountField
-          def={def}
-          value={room.seats.length}
-          disabled={!isHost}
-          onChange={(n) => online.send({ t: 'configure', seats: n })}
-        />
-        <OptionsForm
-          def={def}
-          options={room.options}
-          disabled={!isHost}
-          onChange={(o) => online.send({ t: 'configure', options: o })}
-        />
+        <p className="room__options-summary">
+          {[describeSeats(def, room.seats.length), ...summary].filter(Boolean).join(' · ')}
+        </p>
+        {isHost && editing && (
+          <div className="room__options-form">
+            <PlayerCountField
+              def={def}
+              value={room.seats.length}
+              disabled={!isHost}
+              onChange={(n) => online.send({ t: 'configure', seats: n })}
+            />
+            <OptionsForm
+              def={def}
+              options={room.options}
+              disabled={!isHost}
+              onChange={(o) => online.send({ t: 'configure', options: o })}
+            />
+          </div>
+        )}
       </section>
 
       <footer className="room__foot">
