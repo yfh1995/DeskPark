@@ -14,6 +14,8 @@ beforeAll(async () => {
     host: '127.0.0.1',
     staticDir: null,
     config: { turnTimeoutMs: 5000 },
+    // 这套用例验证的是房间/对局逻辑本身，显式关掉鉴权
+    auth: { mode: 'off' },
   });
   port = await server.ready;
 });

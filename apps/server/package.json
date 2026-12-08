@@ -7,9 +7,12 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "build": "node build.mjs",
-    "start": "node dist/main.js"
+    "start": "node dist/main.js",
+    "auth:admin": "tsx src/auth/cli.ts",
+    "auth:admin:dist": "node dist/auth-cli.js"
   },
   "dependencies": {
+    "@park/auth": "*",
     "@park/engine": "*",
     "@park/protocol": "*",
     "ws": "^8.18.0"

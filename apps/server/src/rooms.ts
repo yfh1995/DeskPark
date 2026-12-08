@@ -32,6 +32,19 @@ export interface Client {
   chatTimes?: number[];
 }
 
+/**
+ * 通过鉴权的连接携带的账号身份（由 apps/server/src/auth 提供）。
+ * 有身份时 hello 忽略客户端传来的 token/name/avatar，改用 acct:<accountId>。
+ */
+export interface PlayerIdentity {
+  accountId: string;
+  displayName: string;
+  avatar?: string;
+}
+
+/** 账号身份的 token 前缀；旧的浏览器随机 token 不会以此开头，不会串号。 */
+const ACCOUNT_TOKEN_PREFIX = 'acct:';
+
 interface SeatState extends SeatInfo {
   /** 断线时间，用于等待阶段清理座位 */
   disconnectedAt?: number;
@@ -246,7 +259,7 @@ export class Hub {
   }
 
   /** 新连接：返回该连接的消息处理器与断开回调。 */
-  connect(send: (msg: ServerMessage) => void) {
+  connect(send: (msg: ServerMessage) => void, identity?: PlayerIdentity) {
     let client: Client | null = null;
     const onMessage = (raw: unknown) => {
       let msg: ClientMessage;
@@ -258,7 +271,7 @@ export class Hub {
       if (!msg || typeof msg !== 'object' || typeof (msg as { t?: unknown }).t !== 'string') return;
       if (msg.t === 'ping') return send({ t: 'pong', serverTime: Date.now() });
       if (msg.t === 'hello') {
-        client = this.hello(msg, send);
+        client = this.hello(msg, send, identity);
         return;
       }
       if (!client) return send({ t: 'error', message: '请先连接', code: 'no-hello' });
@@ -290,21 +303,27 @@ export class Hub {
   private hello(
     msg: Extract<ClientMessage, { t: 'hello' }>,
     send: (m: ServerMessage) => void,
+    identity?: PlayerIdentity,
   ): Client {
     if (msg.v !== PROTOCOL_VERSION) {
       send({ t: 'error', message: '客户端版本过旧，请刷新页面', code: 'version' });
     }
+    // 通过鉴权的连接：身份以账号为准，忽略客户端自报的 token / name / avatar
     const token =
-      typeof msg.token === 'string' && msg.token.length >= 16
-        ? msg.token.slice(0, 64)
-        : randomId(18);
+      identity !== undefined
+        ? `${ACCOUNT_TOKEN_PREFIX}${identity.accountId}`
+        : typeof msg.token === 'string' && msg.token.length >= 16
+          ? msg.token.slice(0, 64)
+          : randomId(18);
+    const name = identity !== undefined ? cleanName(identity.displayName) : cleanName(msg.name);
+    const avatar = identity !== undefined ? identity.avatar : msg.avatar;
     let client = this.clientsByToken.get(token);
     if (!client) {
       client = {
         id: randomId(),
         token,
-        name: cleanName(msg.name),
-        avatar: isAvatarId(msg.avatar) ? msg.avatar : undefined,
+        name,
+        avatar: isAvatarId(avatar) ? avatar : undefined,
         send: null,
         roomCode: null,
         lastSeen: Date.now(),
@@ -312,8 +331,8 @@ export class Hub {
       this.clientsByToken.set(token, client);
       this.clientsById.set(client.id, client);
     } else {
-      client.name = cleanName(msg.name);
-      if (isAvatarId(msg.avatar)) client.avatar = msg.avatar;
+      client.name = name;
+      if (isAvatarId(avatar)) client.avatar = avatar;
     }
     // 同一身份在新页面登录：旧连接让位
     if (client.send && client.send !== send)

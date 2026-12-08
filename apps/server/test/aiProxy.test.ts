@@ -6,7 +6,7 @@ let server: ReturnType<typeof startServer>;
 let base = '';
 
 beforeAll(async () => {
-  server = startServer({ port: 0, host: '127.0.0.1', staticDir: null });
+  server = startServer({ port: 0, host: '127.0.0.1', staticDir: null, auth: { mode: 'off' } });
   base = `http://127.0.0.1:${await server.ready}`;
 });
 afterAll(async () => {
