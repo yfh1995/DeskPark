@@ -228,21 +228,47 @@ describe('存储的一致性边界', () => {
     expect(await store.withLock(() => 'ok')).toBe('ok');
   });
 
-  it('withLock 内的读写串行执行，且可安全调用写方法', async () => {
+  it('事务内的写一次性落盘，事务外的写排在它后面', async () => {
     const store = createFileStore(dir);
     await store.load();
     const order: string[] = [];
 
     await Promise.all([
-      store.withLock(async () => {
+      store.withLock(async (tx) => {
         order.push('lock:start');
-        await store.upsertUser(makeUser(0));
+        tx.upsertUser(makeUser(0));
+        tx.upsertUser(makeUser(1));
+        await new Promise((resolve) => setTimeout(resolve, 20));
         order.push('lock:end');
       }),
-      store.upsertUser(makeUser(1)),
+      store.upsertUser(makeUser(2)),
     ]);
 
     expect(order).toEqual(['lock:start', 'lock:end']);
-    expect(store.listUsers()).toHaveLength(2);
+    expect(store.listUsers()).toHaveLength(3);
+
+    const raw = JSON.parse(await readFile(join(dir, AUTH_FILE_NAME), 'utf8'));
+    expect(raw.users).toHaveLength(3);
+  });
+
+  it('事务抛错时内存回滚、磁盘不动', async () => {
+    const store = createFileStore(dir);
+    await store.load();
+    await store.upsertUser(makeUser(0));
+
+    await expect(
+      store.withLock((tx) => {
+        tx.upsertUser(makeUser(1));
+        tx.upsertSession(fakeSession({ id: 'ghost', userId: 'id-user1' }));
+        throw new Error('事务中止');
+      }),
+    ).rejects.toThrow('事务中止');
+
+    expect(store.listUsers().map((u) => u.username)).toEqual(['user0']);
+    expect(store.getUser('id-user1')).toBeUndefined();
+    expect(store.getSession('ghost')).toBeUndefined();
+    const raw = JSON.parse(await readFile(join(dir, AUTH_FILE_NAME), 'utf8'));
+    expect(raw.users).toHaveLength(1);
+    expect(raw.sessions).toHaveLength(0);
   });
 });

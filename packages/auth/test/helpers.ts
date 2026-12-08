@@ -1,6 +1,12 @@
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { DAY_MS } from '../src/constants';
 import type { Invite, PasswordHash, Session, User } from '../src/model';
-import type { AuthStore } from '../src/store';
+import { createMutex } from '../src/mutex';
+import { normalizeUsername } from '../src/password';
+import { createFileStore, type AuthStore, type AuthTx } from '../src/store';
 
 /** 固定时间基准，避免测试依赖真实时钟。 */
 export const T0 = Date.UTC(2026, 0, 1, 0, 0, 0);
@@ -48,9 +54,21 @@ export function fakeInvite(patch: Partial<Invite> = {}): Invite {
   return { code: 'ABCD2345', createdAt: T0, ...patch };
 }
 
-/** 给写操作加固定延迟，模拟真实文件存储的 IO 窗口（用于暴露「先查后写」的竞态）。 */
+/** 真实文件存储（临时目录），用于验证生产实现本身，而不是替身。 */
+export async function createTmpFileStore(): Promise<{ store: AuthStore; dir: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'park-auth-'));
+  const store = createFileStore(dir);
+  await store.load();
+  return { store, dir };
+}
+
+/**
+ * 给公开写操作加固定延迟，模拟真实文件存储的 IO 窗口（用于验证「迟到的写必须排队」）。
+ * 事务体的耗时由调用方自己控制（在 withLock 里 await），不需要替身再延迟。
+ */
 export function withWriteLatency(store: AuthStore, ms: number): AuthStore {
   const delay = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
   return {
     ...store,
     async upsertUser(user) {
@@ -65,18 +83,70 @@ export function withWriteLatency(store: AuthStore, ms: number): AuthStore {
       await delay();
       return store.upsertInvite(invite);
     },
-    withLock: <T>(task: () => Promise<T> | T): Promise<T> => store.withLock(task),
+    withLock: <T>(task: (tx: AuthTx) => Promise<T> | T): Promise<T> => store.withLock(task),
   };
 }
 
-/** 与 createFileStore 同接口的内存实现，供领域层单测使用（无 IO、无持久化）。 */
+/**
+ * 与 createFileStore 同接口的内存实现（无 IO、无持久化），供领域层单测使用。
+ * 互斥与事务语义必须与生产实现一致：迟到的调用者排队，事务结束时一次性「落盘」（这里为空操作）。
+ */
 export function createMemoryStore(): AuthStore {
   const users = new Map<string, User>();
   const byName = new Map<string, string>();
   const sessions = new Map<string, Session>();
   const invites = new Map<string, Invite>();
+  const mutex = createMutex();
 
-  let tail: Promise<unknown> = Promise.resolve();
+  function writeUser(user: User): void {
+    const key = normalizeUsername(user.username);
+    if (key !== user.username) throw new Error(`用户名必须是小写归一化后的形式：${user.username}`);
+    const owner = byName.get(key);
+    if (owner !== undefined && owner !== user.id) throw new Error(`用户名已被占用：${key}`);
+    const previous = users.get(user.id);
+    if (previous !== undefined && normalizeUsername(previous.username) !== key) {
+      byName.delete(normalizeUsername(previous.username));
+    }
+    users.set(user.id, { ...user });
+    byName.set(key, user.id);
+  }
+
+  const tx: AuthTx = {
+    getUser: (id) => users.get(id),
+    getUserByName: (username) => {
+      const id = byName.get(normalizeUsername(username));
+      return id === undefined ? undefined : users.get(id);
+    },
+    listUsers: () => [...users.values()],
+    getSession: (id) => sessions.get(id),
+    listSessionsOf: (userId) => [...sessions.values()].filter((s) => s.userId === userId),
+    listInvites: () => [...invites.values()],
+    upsertUser: (user) => writeUser(user),
+    upsertSession: (session) => {
+      sessions.set(session.id, { ...session });
+    },
+    deleteSession: (id) => {
+      sessions.delete(id);
+    },
+    deleteSessionsOf: (userId, exceptId) => {
+      for (const [id, session] of [...sessions]) {
+        if (session.userId === userId && id !== exceptId) sessions.delete(id);
+      }
+    },
+    upsertInvite: (invite) => {
+      invites.set(invite.code, { ...invite });
+    },
+    sweepExpired: (now) => {
+      let removed = 0;
+      for (const [id, session] of [...sessions]) {
+        if (now >= session.expiresAt) {
+          sessions.delete(id);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
+  };
 
   return {
     file: '<memory>',
@@ -88,8 +158,7 @@ export function createMemoryStore(): AuthStore {
     },
 
     getUserByName(username: string): User | undefined {
-      const id = byName.get(username.trim().toLowerCase());
-      return id === undefined ? undefined : users.get(id);
+      return tx.getUserByName(username);
     },
 
     listUsers(): User[] {
@@ -97,25 +166,7 @@ export function createMemoryStore(): AuthStore {
     },
 
     async upsertUser(user: User): Promise<void> {
-      const key = user.username;
-      const owner = byName.get(key);
-      if (owner !== undefined && owner !== user.id) throw new Error(`用户名已被占用：${key}`);
-      const previous = users.get(user.id);
-      if (previous && previous.username !== key) byName.delete(previous.username);
-      users.set(user.id, { ...user });
-      byName.set(key, user.id);
-    },
-
-    async withLock<T>(task: () => Promise<T> | T): Promise<T> {
-      const run = tail.then(
-        () => task(),
-        () => task(),
-      );
-      tail = run.then(
-        () => undefined,
-        () => undefined,
-      );
-      return run;
+      return mutex.run(async () => writeUser(user));
     },
 
     getSession(id: string): Session | undefined {
@@ -123,32 +174,29 @@ export function createMemoryStore(): AuthStore {
     },
 
     listSessionsOf(userId: string): Session[] {
-      return [...sessions.values()].filter((session) => session.userId === userId);
+      return tx.listSessionsOf(userId);
     },
 
     async upsertSession(session: Session): Promise<void> {
-      sessions.set(session.id, { ...session });
+      return mutex.run(async () => {
+        sessions.set(session.id, { ...session });
+      });
     },
 
     async deleteSession(id: string): Promise<void> {
-      sessions.delete(id);
+      return mutex.run(async () => {
+        sessions.delete(id);
+      });
     },
 
     async deleteSessionsOf(userId: string, exceptId?: string): Promise<void> {
-      for (const [id, session] of [...sessions]) {
-        if (session.userId === userId && id !== exceptId) sessions.delete(id);
-      }
+      return mutex.run(async () => {
+        tx.deleteSessionsOf(userId, exceptId);
+      });
     },
 
     async sweep(now: number): Promise<number> {
-      let removed = 0;
-      for (const [id, session] of [...sessions]) {
-        if (now >= session.expiresAt) {
-          sessions.delete(id);
-          removed += 1;
-        }
-      }
-      return removed;
+      return mutex.run(async () => tx.sweepExpired(now));
     },
 
     listInvites(): Invite[] {
@@ -156,7 +204,33 @@ export function createMemoryStore(): AuthStore {
     },
 
     async upsertInvite(invite: Invite): Promise<void> {
-      invites.set(invite.code, { ...invite });
+      return mutex.run(async () => {
+        invites.set(invite.code, { ...invite });
+      });
+    },
+
+    async withLock<T>(task: (handle: AuthTx) => Promise<T> | T): Promise<T> {
+      return mutex.run(async () => {
+        const backup = {
+          users: [...users.entries()],
+          byName: [...byName.entries()],
+          sessions: [...sessions.entries()],
+          invites: [...invites.entries()],
+        };
+        try {
+          return await task(tx);
+        } catch (error) {
+          users.clear();
+          byName.clear();
+          sessions.clear();
+          invites.clear();
+          for (const [id, user] of backup.users) users.set(id, user);
+          for (const [name, id] of backup.byName) byName.set(name, id);
+          for (const [id, session] of backup.sessions) sessions.set(id, session);
+          for (const [code, invite] of backup.invites) invites.set(code, invite);
+          throw error;
+        }
+      });
     },
   };
 }

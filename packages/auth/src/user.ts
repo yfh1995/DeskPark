@@ -4,7 +4,6 @@ import { AVATAR_MAX_LENGTH, DISPLAY_NAME_MAX_LENGTH, USER_ID_BYTES } from './con
 import { consumeInvite, type RegistrationMode } from './invite';
 import type { Invite, User, UserRole, Validation } from './model';
 import { hashPassword, validatePassword, validateUsername } from './password';
-import { revokeUserSessions } from './session';
 import type { AuthStore } from './store';
 
 export interface NewUserInput {
@@ -128,19 +127,20 @@ export async function registerUser(
   }
   const user = created.value;
 
-  // 哈希在锁外（慢），查重与核销在锁内（快）：
+  // 哈希在事务外（慢），查重与核销在事务内（快）：
   // 并发注册同名用户时只有一个能落库，并发使用同一邀请码时只有一次能核销。
-  return store.withLock<RegisterResult>(async () => {
-    if (store.getUserByName(user.username) !== undefined) {
+  // 核销与建号在同一个事务里一次性落盘：不会出现「码已用、人未建」的中间态。
+  return store.withLock<RegisterResult>((tx) => {
+    if (tx.getUserByName(user.username) !== undefined) {
       return { ok: false, reason: 'username_taken' };
     }
     if (code.length > 0) {
-      const claimed = consumeInvite(store.listInvites(), code, user.id, now);
+      const claimed = consumeInvite(tx.listInvites(), code, user.id, now);
       if (!claimed.ok) return { ok: false, reason: 'invite_invalid', detail: claimed.reason };
       const invite: Invite | undefined = claimed.invites.find((item) => item.usedBy === user.id);
-      if (invite !== undefined) await store.upsertInvite(invite);
+      if (invite !== undefined) tx.upsertInvite(invite);
     }
-    await store.upsertUser(user);
+    tx.upsertUser(user);
     return { ok: true, user };
   });
 }
@@ -188,10 +188,10 @@ export async function changePassword(
   if (!check.ok) return check;
 
   const next: User = { ...user, pw: await hashPassword(check.value) };
-  // 改密与吊销必须成对生效：中间不能插进一次用旧密码完成的登录
-  return store.withLock<Validation<User>>(async () => {
-    await store.upsertUser(next);
-    await revokeUserSessions(store, user.id, options.keepSessionId);
+  // 改密与吊销必须在同一个事务里落盘：中间不能插进一次用旧密码完成的登录
+  return store.withLock<Validation<User>>((tx) => {
+    tx.upsertUser(next);
+    tx.deleteSessionsOf(user.id, options.keepSessionId);
     return { ok: true, value: next };
   });
 }

@@ -60,4 +60,13 @@ export type {
 export { ensureInitialAdmin } from './admin';
 export type { InitialAdminResult } from './admin';
 export { createFileStore, isRegularFile } from './store';
-export type { AuthStore, AuthStoreSnapshot, InviteStore, SessionStore, UserStore } from './store';
+export type {
+  AuthStore,
+  AuthStoreSnapshot,
+  AuthTx,
+  InviteStore,
+  SessionStore,
+  UserStore,
+} from './store';
+export { createMutex } from './mutex';
+export type { Mutex } from './mutex';

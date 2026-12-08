@@ -10,7 +10,7 @@ import {
   SLIDING_TTL_MS,
 } from './constants';
 import type { Session, User } from './model';
-import type { AuthStore } from './store';
+import type { AuthStore, AuthTx } from './store';
 
 export interface CreateSessionOptions {
   now: number;
@@ -85,9 +85,9 @@ export function isSessionExpired(session: Session, now: number): boolean {
   return now >= session.expiresAt;
 }
 
-/** 淘汰最久未使用的会话，保证单用户不超过 20 条。 */
-async function enforceSessionLimit(store: AuthStore, userId: string): Promise<void> {
-  const sessions = store.listSessionsOf(userId);
+/** 淘汰最久未使用的会话，保证单用户不超过 20 条。只在事务内调用。 */
+function enforceSessionLimit(tx: AuthTx, userId: string): void {
+  const sessions = tx.listSessionsOf(userId);
   if (sessions.length <= MAX_SESSIONS_PER_USER) return;
   const sorted = [...sessions].sort(
     (a, b) =>
@@ -96,22 +96,22 @@ async function enforceSessionLimit(store: AuthStore, userId: string): Promise<vo
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
   const overflow = sorted.slice(0, sorted.length - MAX_SESSIONS_PER_USER);
-  for (const victim of overflow) await store.deleteSession(victim.id);
+  for (const victim of overflow) tx.deleteSession(victim.id);
 }
 
 /**
  * 登录成功后的入口：建会话 → 落库 → 淘汰超限的旧会话。
- * 整段进临界区，否则并发登录时每笔都看到「还没超 20」，最后会超过上限。
+ * 整段在同一个事务里，否则并发登录时每笔都看到「还没超 20」，最后会超过上限。
  */
 export async function openSession(
   store: AuthStore,
   user: User,
   opts: CreateSessionOptions,
 ): Promise<Session> {
-  return store.withLock(async () => {
+  return store.withLock((tx) => {
     const session = createSession(user, opts);
-    await store.upsertSession(session);
-    await enforceSessionLimit(store, user.id);
+    tx.upsertSession(session);
+    enforceSessionLimit(tx, user.id);
     return session;
   });
 }
