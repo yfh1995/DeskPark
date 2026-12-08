@@ -104,6 +104,7 @@ export default function GuandanBoard({ ctl }: { ctl: Ctl }) {
       player={players[s]}
       active={v.turn === s && playing}
       deadline={ctl.deadlines[s]}
+      total={ctl.turnTimeout}
       tag={placeOf(s)}
       sub={<CountChip n={v.handCounts[s]} warnAt={6} />}
       layout={side === 'top' ? 'row' : 'column'}
@@ -194,6 +195,7 @@ export default function GuandanBoard({ ctl }: { ctl: Ctl }) {
             player={players[me]}
             active={myTurn}
             deadline={ctl.deadlines[me]}
+            total={ctl.turnTimeout}
             tag={placeOf(me)}
             layout="row"
             size={52}

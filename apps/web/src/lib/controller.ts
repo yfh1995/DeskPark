@@ -38,6 +38,8 @@ export interface GameController<V = any, A = any> {
   version: number;
   /** 各座位行动截止时间（本地时钟） */
   deadlines: Record<number, number>;
+  /** 单次行动时限（毫秒），用作倒计时环分母；缺失时组件回退 30s */
+  turnTimeout?: number;
   over: boolean;
   last: { seat: number; type: string } | null;
   /** 执行动作；单机模式会同步返回错误信息 */
@@ -238,6 +240,7 @@ export function useOnlineController(): GameController | null {
       })),
       version: game.version,
       deadlines,
+      turnTimeout: game.turnTimeoutMs,
       over: game.over,
       last: game.last,
       act: (action) => {

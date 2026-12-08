@@ -106,6 +106,8 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
     !!L &&
     (v.phase === 'play' || v.phase === 'bao') &&
     (L.bao || L.hu || L.qing || L.peng || L.pass || L.gang.length > 0);
+  // 轮到本人行动（含「只能出牌」的回合）时也要渲染倒计时：canAct 不含 L.discard
+  const myActive = canAct || (!spectator && me in ctl.deadlines);
   useTurnCue(canAct);
 
   const drawnTile = v.drawn !== null ? (v.hand.find((t) => t.id === v.drawn) ?? null) : null;
@@ -206,6 +208,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
           player={ctl.players[s]}
           active={active || s in ctl.deadlines}
           deadline={ctl.deadlines[s]}
+          total={ctl.turnTimeout}
           size={50}
           layout={where === 'top' ? 'row' : 'column'}
           tag={s === v.dealer ? '庄' : undefined}
@@ -433,8 +436,9 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
         <div className="dkg-me">
           <Seat
             player={ctl.players[me]}
-            active={canAct}
+            active={myActive}
             deadline={ctl.deadlines[me]}
+            total={ctl.turnTimeout}
             size={48}
             layout="row"
             tag={me === v.dealer ? '庄' : undefined}

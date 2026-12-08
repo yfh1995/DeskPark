@@ -99,6 +99,8 @@ export type ServerMessage =
       view: unknown;
       /** 各座位行动截止时间（服务器时间戳，毫秒） */
       deadlines: Record<number, number>;
+      /** 单次行动时限（毫秒），用于倒计时环分母；旧服务端可能不下发，客户端回退 30s */
+      turnTimeoutMs?: number;
       serverTime: number;
       over: boolean;
       /** 最近一次动作的座位与类型（不含具体内容，避免泄露隐藏信息） */

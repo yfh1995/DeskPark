@@ -251,6 +251,7 @@ export default function SichuanBoard({ ctl }: { ctl: Ctl }) {
           player={ctl.players[s]}
           active={v.turn === s && !v.window && v.phase === 'play' && !p.won}
           deadline={ctl.deadlines[s]}
+          total={ctl.turnTimeout}
           size={54}
           layout={where === 'top' ? 'row' : 'column'}
           tag={s === v.dealer ? '庄' : undefined}
@@ -376,6 +377,7 @@ export default function SichuanBoard({ ctl }: { ctl: Ctl }) {
             player={ctl.players[me]}
             active={myTurn}
             deadline={ctl.deadlines[me]}
+            total={ctl.turnTimeout}
             size={48}
             layout="row"
             tag={me === v.dealer ? '庄' : undefined}

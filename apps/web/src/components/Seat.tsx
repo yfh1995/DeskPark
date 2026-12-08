@@ -26,6 +26,7 @@ function useCountdown(deadline: number | undefined, total = 30_000) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!deadline) return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(id);
   }, [deadline]);
@@ -38,6 +39,8 @@ export interface SeatProps {
   player: PlayerInfo;
   active?: boolean;
   deadline?: number;
+  /** 单次行动时限（毫秒），倒计时环分母；默认 30s */
+  total?: number;
   /** 头像右上角的身份标签，例如"地主" */
   tag?: ReactNode;
   tagTone?: 'gold' | 'plain' | 'accent';
@@ -60,6 +63,7 @@ export function Seat({
   player,
   active,
   deadline,
+  total = 30_000,
   tag,
   tagTone = 'gold',
   sub,
@@ -76,7 +80,7 @@ export function Seat({
   const compact = useCompact();
   // 横屏手机等矮屏幕上自动缩小
   const px = compact ? Math.round(size * 0.7) : size;
-  const cd = useCountdown(active ? deadline : undefined);
+  const cd = useCountdown(active ? deadline : undefined, total);
   const ringStyle = cd ? ({ '--p': cd.ratio } as CSSProperties) : undefined;
   const vc = useFigure(player.avatar, player.name);
   const figH = vc ? figureHeight(vc, px * (compact || figureOverflow ? 1.9 : 2.4)) : 0;

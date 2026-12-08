@@ -178,6 +178,7 @@ class Room {
       seat,
       view: t.view(seat),
       deadlines: { ...t.deadlines },
+      turnTimeoutMs: this.hub.config.turnTimeoutMs,
       serverTime: Date.now(),
       over: t.isOver(),
       last: t.lastAction

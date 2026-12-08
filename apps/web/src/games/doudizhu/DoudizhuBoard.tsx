@@ -148,6 +148,7 @@ export default function DoudizhuBoard({ ctl }: { ctl: Ctl }) {
         player={players[s]}
         active={v.turn === s && !over}
         deadline={ctl.deadlines[s]}
+        total={ctl.turnTimeout}
         tag={role(s)}
         tagTone={s === v.landlord ? 'gold' : 'plain'}
         sub={
@@ -209,6 +210,7 @@ export default function DoudizhuBoard({ ctl }: { ctl: Ctl }) {
             player={players[me]}
             active={v.turn === me && !over}
             deadline={ctl.deadlines[me]}
+            total={ctl.turnTimeout}
             tag={role(me)}
             tagTone={me === v.landlord ? 'gold' : 'plain'}
             sub={<span className="ddz__score">积分 {v.scores[me]}</span>}

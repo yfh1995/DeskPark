@@ -201,6 +201,7 @@ export default function TexasBoard({ ctl }: { ctl: Ctl }) {
                   player={ctl.players[s]}
                   active={v.turn === s}
                   deadline={ctl.deadlines[s]}
+                  total={ctl.turnTimeout}
                   dim={p.folded || p.out}
                   size={50}
                   layout="row"
@@ -274,6 +275,7 @@ export default function TexasBoard({ ctl }: { ctl: Ctl }) {
               player={ctl.players[me]}
               active={myTurn}
               deadline={ctl.deadlines[me]}
+              total={ctl.turnTimeout}
               dim={mine.folded && !mine.out}
               size={52}
               layout="row"
