@@ -23,8 +23,19 @@ services:
     environment:
       TURN_TIMEOUT_MS: ${TURN_TIMEOUT_MS:-30000}
       AI_PROXY: ${AI_PROXY:-}
+      AUTH_MODE: ${AUTH_MODE:-on}
+      AUTH_REGISTRATION_MODE: ${AUTH_REGISTRATION_MODE:-invite}
+      # 仅首次启动、账号库里还没有 owner 时生效
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    volumes:
+      # 账号与会话落在这里；不挂卷的话重建容器会丢掉全部账号
+      - deskpark-data:/data
     logging:
       driver: json-file
       options:
         max-size: 10m
         max-file: '3'
+
+volumes:
+  deskpark-data:

@@ -18,6 +18,14 @@ docker compose pull && docker compose up -d
 
 打开 `http://服务器IP:8787` 即可游玩。改端口：把 `.env` 里的 `HTTP_PORT` 改成想要的值（例如 `80`），再执行 `docker compose up -d`。
 
+> 现在默认**需要登录**（`AUTH_MODE=on`）。第一次启动后先建号：
+>
+> ```bash
+> docker compose exec -u node deskpark node auth-cli.js user:add alice 阿离
+> ```
+>
+> 密码从 `NEW_PASSWORD` 或 stdin 输入，不要写进命令。完整说明见 [账号与登录](auth.md)。
+
 不想用预构建镜像、要在本机构建：
 
 ```bash
@@ -75,14 +83,15 @@ location / {
 
 ## 四、日常运维
 
-| 操作                  | 命令                                                                                      |
-| --------------------- | ----------------------------------------------------------------------------------------- |
-| 更新到最新版          | `docker compose pull && docker compose up -d`                                             |
-| 固定 / 回滚到某个版本 | `.env` 中设置 `DESKPARK_IMAGE=ghcr.io/solitern/deskpark:0.3.0`，再 `docker compose up -d` |
-| 查看日志              | `docker compose logs -f deskpark`                                                         |
-| 查看状态与健康检查    | `docker compose ps`、`curl localhost:8787/healthz`                                        |
-| 停止                  | `docker compose down`                                                                     |
-| 清理旧镜像            | `docker image prune -f`                                                                   |
+| 操作                  | 命令                                                                                          |
+| --------------------- | --------------------------------------------------------------------------------------------- |
+| 更新到最新版          | `docker compose pull && docker compose up -d`                                                 |
+| 固定 / 回滚到某个版本 | `.env` 中设置 `DESKPARK_IMAGE=ghcr.io/solitern/deskpark:0.3.0`，再 `docker compose up -d`     |
+| 查看日志              | `docker compose logs -f deskpark`                                                             |
+| 查看状态与健康检查    | `docker compose ps`、`curl localhost:8787/healthz`                                            |
+| 建号 / 改密 / 邀请码  | `docker compose exec -u node deskpark node auth-cli.js user:list`（见 [账号与登录](auth.md)） |
+| 停止                  | `docker compose down`                                                                         |
+| 清理旧镜像            | `docker image prune -f`                                                                       |
 
 启用了 HTTPS 叠加配置时，以上命令都要带上两个 `-f` 参数，例如：
 
@@ -109,16 +118,21 @@ docker compose -f docker-compose.yml -f deploy/docker-compose.https.yml up -d
 
 ## 六、配置项
 
-| 变量              | 默认值                             | 说明                                                            |
-| ----------------- | ---------------------------------- | --------------------------------------------------------------- |
-| `HTTP_PORT`       | `8787`                             | 对外端口                                                        |
-| `HTTP_BIND`       | `0.0.0.0`                          | 监听地址；配合 HTTPS 时设为 `127.0.0.1`                         |
-| `TURN_TIMEOUT_MS` | `30000`                            | 联机时每一步的时限，超时由电脑代打                              |
-| `AI_PROXY`        | 开启                               | 设为 `off` 关闭 AI 接口转发（见下方「AI 人机」）                |
-| `DESKPARK_IMAGE`  | `ghcr.io/solitern/deskpark:latest` | 使用的镜像与版本                                                |
-| `NPM_REGISTRY`    | 空                                 | 本地构建时使用的 npm 源                                         |
-| `VITE_SERVER_URL` | 空                                 | 网页与服务器分开部署时，网页连接的 WebSocket 地址（构建时生效） |
-| `DOMAIN`          | 空                                 | 启用 HTTPS 时的域名                                             |
+| 变量                     | 默认值                               | 说明                                                             |
+| ------------------------ | ------------------------------------ | ---------------------------------------------------------------- |
+| `HTTP_PORT`              | `8787`                               | 对外端口                                                         |
+| `HTTP_BIND`              | `0.0.0.0`                            | 监听地址；配合 HTTPS 时设为 `127.0.0.1`                          |
+| `TURN_TIMEOUT_MS`        | `30000`                              | 联机时每一步的时限，超时由电脑代打                               |
+| `AI_PROXY`               | 开启                                 | 设为 `off` 关闭 AI 接口转发（见下方「AI 人机」）                 |
+| `AUTH_MODE`              | `on`                                 | 设为 `off` 关闭登录（仅供本地/回归，详见 [账号与登录](auth.md)） |
+| `AUTH_REGISTRATION_MODE` | `invite`                             | `closed` / `invite` / `open`                                     |
+| `AUTH_DATA_DIR`          | 容器内 `/data`（卷 `deskpark-data`） | 账号库 `auth.json` 所在目录                                      |
+| `ADMIN_USERNAME`         | 空                                   | 仅首次启动创建 owner 时使用                                      |
+| `ADMIN_PASSWORD`         | 空                                   | 同上，创建成功后请从 `.env` 删掉                                 |
+| `DESKPARK_IMAGE`         | `ghcr.io/solitern/deskpark:latest`   | 使用的镜像与版本                                                 |
+| `NPM_REGISTRY`           | 空                                   | 本地构建时使用的 npm 源                                          |
+| `VITE_SERVER_URL`        | 空                                   | 网页与服务器分开部署时，网页连接的 WebSocket 地址（构建时生效）  |
+| `DOMAIN`                 | 空                                   | 启用 HTTPS 时的域名                                              |
 
 ### AI 人机与接口转发
 
@@ -136,8 +150,16 @@ AI 人机由玩家在网页「设置 → AI 人机」中填写自己的接口与
 ```bash
 npm ci
 npm run build
-PORT=8787 npm start
+PORT=8787 AUTH_DATA_DIR=/opt/deskpark-data npm start
 ```
+
+首次启动后建号：
+
+```bash
+NEW_PASSWORD='…' node apps/server/dist/auth-cli.js user:add alice 阿离
+```
+
+账号、会话、邀请码与公网隧道配置见 [账号与登录](auth.md)。
 
 可以用 systemd 守护进程（示例 `/etc/systemd/system/deskpark.service`）：
 

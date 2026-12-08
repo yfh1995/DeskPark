@@ -36,9 +36,17 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
     STATIC_DIR=/app/web \
+    AUTH_DATA_DIR=/data \
     TURN_TIMEOUT_MS=30000
 
+# 账号库默认落在仓库根的上一级；镜像里没有仓库结构，必须显式给可写目录，
+# 否则容器以 node 用户启动时 mkdir /deskpark-data 会 EACCES 直接退出。
+RUN mkdir -p /data && chown node:node /data
+VOLUME ["/data"]
+
 COPY --from=build --chown=node:node /src/apps/server/dist/main.js ./server.js
+# 管理 CLI（建号/禁用/发邀请码）也要进镜像，否则容器里无法开第一个账号
+COPY --from=build --chown=node:node /src/apps/server/dist/auth-cli.js ./auth-cli.js
 COPY --from=build --chown=node:node /src/apps/web/dist ./web
 
 USER node

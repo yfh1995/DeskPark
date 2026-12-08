@@ -92,6 +92,7 @@ docs/          架构、设计、玩法扩展、App 移植、路线图
 ## 文档
 
 - [部署指南](docs/DEPLOY.md) —— Docker、HTTPS、云服务器、国内网络
+- [账号与登录](docs/auth.md) —— 登录闸门、管理 CLI、会话策略、Cloudflare Tunnel
 - [架构说明](docs/ARCHITECTURE.md) —— 分层、数据流、信息隐藏、联机协议
 - [新增 / 自定义玩法](docs/ADDING_A_GAME.md) —— 以「比大小」为例的完整步骤
 - [设计规范](docs/DESIGN.md) —— 设计原则、色彩、字体、卡面、动效
