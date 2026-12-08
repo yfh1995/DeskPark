@@ -29,6 +29,14 @@ const BASE_IDS = new Set<string>(Object.keys(dkg.BASE_FAN));
 const ADD_IDS = new Set<string>(Object.keys(dkg.ADD_FAN));
 const KONG_LABEL: Record<DKG.KongType, string> = { an: '暗杠', zhi: '直杠', ba: '补杠' };
 
+/**
+ * 和牌来源文案：请胡（5 对 + 1 张）与接请不能被写成「自摸」。
+ * 与结算明细的番型标签（:707/:733）口径保持一致。
+ */
+function winLabel(w: Pick<DKG.DkgWin, 'viaQing' | 'fromQing' | 'selfDrawn'>): string {
+  return w.viaQing ? '请胡' : w.fromQing ? '接请' : w.selfDrawn ? '自摸' : '胡牌';
+}
+
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   const [w, setW] = useState(0);
@@ -218,7 +226,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
         </Seat>
         {p.won && (
           <span className="dkg-wonbadge">
-            {p.won.selfDrawn ? '自摸' : '胡'} · {p.won.score.fanRaw} 番
+            {winLabel(p.won)} · {p.won.score.fanRaw} 番
           </span>
         )}
         <div className="dkg-oppo">
@@ -348,7 +356,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   };
 
   const waitText = mine.won
-    ? `你已${mine.won.selfDrawn ? '自摸' : '胡牌'}（${mine.won.score.fanRaw} 番），观看其他玩家继续`
+    ? `你已${winLabel(mine.won)}（${mine.won.score.fanRaw} 番），观看其他玩家继续`
     : v.phase === 'bao'
       ? '等待其他玩家报胡…'
       : v.window
@@ -499,9 +507,7 @@ function RoundResult({
       ? '本场第一'
       : '本场结束'
     : myWin
-      ? myWin.selfDrawn
-        ? '自摸'
-        : '胡牌'
+      ? winLabel(myWin)
       : r.wins.length === 0
         ? '流局'
         : '本盘结束';
