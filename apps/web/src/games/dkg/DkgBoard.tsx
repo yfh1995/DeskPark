@@ -168,11 +168,9 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
       return;
     }
     if (L.discard.includes(t.id)) {
-      if (sel[0] === t.id) act({ type: 'discard', tile: t.id });
-      else {
-        setSel([t.id]);
-        playSound('select');
-      }
+      // 再次点击已选中的牌 = 取消选中；出牌只能由「出牌」按钮触发
+      setSel((cur) => (cur[0] === t.id ? [] : [t.id]));
+      playSound('select');
       return;
     }
     if (mine.declared) toast('报胡后只能打出摸到的那张');
@@ -200,7 +198,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   const seatBlock = (s: number) => {
     const p = v.players[s];
     const where = seatPos(s);
-    const score = v.scores[s] + v.roundDeltas[s];
+    const score = v.scores[s];
     const active = v.turn === s && !v.window && v.phase === 'play' && !p.won;
     return (
       <div className={`dkg-seat is-${where} ${p.won ? 'is-won' : ''}`}>
@@ -356,7 +354,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
           ? `等待 ${ctl.players[v.turn]?.name ?? ''} 出牌`
           : '等待中…';
 
-  const myScore = v.scores[me] + v.roundDeltas[me];
+  const myScore = v.scores[me];
 
   return (
     <div className="dkg-board" ref={rootRef} style={{ '--tw': `${tw}px` } as CSSProperties}>
@@ -373,6 +371,9 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
         </span>
         <span className="chip">
           底分 <b className="num">1</b>
+        </span>
+        <span className="chip dkg-wallchip">
+          牌墙 <b className="num">{v.wallCount}</b> 张
         </span>
         {v.options.zimoFan && <span className="chip is-gold">自摸加番</span>}
         {v.options.sunshine && <span className="chip">晒太阳</span>}
@@ -575,41 +576,124 @@ function RoundResult({
 
         <Chajiao r={r} ctl={ctl} />
 
-        {r.ledger.length > 0 && (
-          <details className="dkg-ledger">
-            <summary>账目明细（{r.ledger.length} 条）</summary>
-            <ul>
-              {r.ledger.map((e, i) => (
-                <li key={i}>
-                  <span>{dkg.CLAUSE_NAME[e.clause]}</span>
-                  {ctl.players[e.from].name} → {ctl.players[e.to].name}
-                  <b className="num">{e.amount}</b>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        {r.ledger.length > 0 && <Ledger r={r} ctl={ctl} />}
 
         <div className="dkg-res-hands">
           {seats.map((s) => (
             <div key={s} className="dkg-res-hand">
               <span>{ctl.players[s].name}</span>
-              <div>
-                {v.players[s].melds
-                  .flatMap((m) => m.tiles)
-                  .map((t) => (
-                    <MahjongTile key={t.id} tile={t} w="var(--rw)" />
-                  ))}
-                {v.players[s].melds.length > 0 && <i className="dkg-gap" />}
-                {r.hands[s].map((t) => (
-                  <MahjongTile key={t.id} tile={t} w="var(--rw)" />
-                ))}
-              </div>
+              <ResultHand melds={v.players[s].melds} hand={r.hands[s]} />
             </div>
           ))}
         </div>
       </div>
     </Sheet>
+  );
+}
+
+/** 结算牌面：副露先杠后碰（组内 sortTiles），最后手牌按引擎排好的原序渲染 */
+function ResultHand({ melds, hand }: { melds: DKG.DkgMeld[]; hand: Tile[] }) {
+  const groups = (['kong', 'pung'] as const)
+    .map((type) => ({ type, melds: melds.filter((m) => m.type === type) }))
+    .filter((g) => g.melds.length > 0);
+  return (
+    <div className="dkg-res-hand__tiles">
+      {groups.map((g) => (
+        <div key={g.type} className="dkg-res-hand__group">
+          <span className="dkg-res-hand__tag">{g.type === 'kong' ? '杠' : '碰'}</span>
+          {g.melds.map((m, i) => (
+            <div key={i} className="dkg-res-hand__meld">
+              {mj.sortTiles(m.tiles).map((t) => (
+                <MahjongTile key={t.id} tile={t} w="var(--rw)" />
+              ))}
+            </div>
+          ))}
+        </div>
+      ))}
+      {hand.length > 0 && (
+        <div className="dkg-res-hand__group">
+          {groups.length > 0 && <span className="dkg-res-hand__tag">手</span>}
+          {hand.map((t) => (
+            <MahjongTile key={t.id} tile={t} w="var(--rw)" />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 账目：默认展开，按「输家 → 赢家」聚合合计，副行列各条款来源金额 */
+function Ledger({ r, ctl }: { r: DKG.DkgRoundResult; ctl: Ctl }) {
+  const groups = useMemo(() => {
+    const m = new Map<
+      string,
+      {
+        from: number;
+        to: number;
+        total: number;
+        parts: { clause: DKG.PayClause; amount: number }[];
+      }
+    >();
+    for (const e of r.ledger) {
+      const key = `${e.from}-${e.to}`;
+      let g = m.get(key);
+      if (!g) {
+        g = { from: e.from, to: e.to, total: 0, parts: [] };
+        m.set(key, g);
+      }
+      g.total += e.amount;
+      const part = g.parts.find((x) => x.clause === e.clause);
+      if (part) part.amount += e.amount;
+      else g.parts.push({ clause: e.clause, amount: e.amount });
+    }
+    return [...m.values()].sort((a, b) => b.total - a.total);
+  }, [r.ledger]);
+  return (
+    <details className="dkg-ledger" open>
+      <summary>
+        账目明细（{groups.length} 项 · {r.ledger.length} 条）
+      </summary>
+      <ul>
+        {groups.map((g) => (
+          <li key={`${g.from}-${g.to}`}>
+            <div className="dkg-ledger__flow">
+              <span className="dkg-ledger__role is-lose">输</span>
+              {ctl.players[g.from].name}
+              <i className="dkg-ledger__arrow">→</i>
+              <span className="dkg-ledger__role is-win">赢</span>
+              {ctl.players[g.to].name}
+            </div>
+            <div className="dkg-ledger__parts">
+              {g.parts.map((p) => (
+                <span key={p.clause} className="dkg-ledger__part">
+                  {dkg.CLAUSE_NAME[p.clause]}
+                  {/* 单一来源时不再重复金额，避免与右侧合计读成两个数 */}
+                  {g.parts.length > 1 && <b className="num">{p.amount}</b>}
+                </span>
+              ))}
+            </div>
+            <b className="num dkg-ledger__total">{g.total}</b>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** 单家分数：自摸按付家人数展开成总进分（`points × payers`），点炮恒为单家分 */
+function ScoreAmount({ score }: { score: DKG.WinScore }) {
+  if (score.payers > 1) {
+    return (
+      <>
+        <b className="num">{score.points}</b> 分 × {score.payers} 家 ={' '}
+        <b className="num">{score.points * score.payers}</b> 分
+      </>
+    );
+  }
+  return (
+    <>
+      <b className="num">{score.points}</b> 分
+    </>
   );
 }
 
@@ -619,7 +703,8 @@ function statusOf(r: DKG.DkgRoundResult, s: number) {
     const how = w.viaQing ? '请胡' : w.fromQing ? '接请' : w.selfDrawn ? '自摸' : '点炮';
     return (
       <>
-        <span className="mini-tag">{how}</span> {w.score.fanRaw} 番 · {w.score.points} 分
+        <span className="mini-tag">{how}</span> {w.score.fanRaw} 番 ·{' '}
+        <ScoreAmount score={w.score} />
       </>
     );
   }
@@ -691,7 +776,7 @@ function WinDetail({ win, ctl }: { win: DKG.DkgWin; ctl: Ctl }) {
           </span>
         )}
         <span>
-          2<sup>{s.fanCharged}</sup> = <b className="num">{s.points}</b> 分
+          2<sup>{s.fanCharged}</sup> = <ScoreAmount score={s} />
         </span>
       </div>
     </div>
@@ -706,13 +791,30 @@ function Chajiao({ r, ctl }: { r: DKG.DkgRoundResult; ctl: Ctl }) {
   return (
     <div className="dkg-chajiao">
       <h4>查叫</h4>
-      <div className="dkg-chajiao__row">
+      <div className="dkg-chajiao__row is-ting">
         <span>听牌</span>
-        {r.ting.length
-          ? r.ting
-              .map((t) => `${ctl.players[t.seat].name} 听 ${mj.kindName(t.kind)}（${t.fan} 番起）`)
-              .join('、')
-          : '无'}
+        {r.ting.length ? (
+          <ul className="dkg-chajiao__ting">
+            {r.ting.map((t) => {
+              // 旧快照可能缺 items：兜底成空数组，只显示番数与「—」
+              const items = t.items ?? [];
+              return (
+                <li key={t.seat}>
+                  <b className="dkg-chajiao__who">{ctl.players[t.seat].name}</b>
+                  <small>
+                    听 {mj.kindName(t.kind)} · {t.fan} 番起
+                  </small>
+                  <span className="dkg-chajiao__min">最小番型</span>
+                  <span className="dkg-chajiao__fans">
+                    {items.length ? items.map((it, i) => <FanChip key={i} item={it} />) : '—'}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          '无'
+        )}
       </div>
       <div className="dkg-chajiao__row">
         <span>未听</span>
@@ -723,7 +825,11 @@ function Chajiao({ r, ctl }: { r: DKG.DkgRoundResult; ctl: Ctl }) {
           {[...tax, ...sun].map((e, i) => (
             <li key={i}>
               <span>{dkg.CLAUSE_NAME[e.clause]}</span>
-              {ctl.players[e.from].name} → {ctl.players[e.to].name}
+              <i className="dkg-ledger__role is-lose">输</i>
+              {ctl.players[e.from].name}
+              <i className="dkg-ledger__arrow">→</i>
+              <i className="dkg-ledger__role is-win">赢</i>
+              {ctl.players[e.to].name}
               <b className="num">{e.amount}</b>
             </li>
           ))}
