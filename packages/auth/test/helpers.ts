@@ -153,6 +153,11 @@ export function createMemoryStore(): AuthStore {
 
     async load(): Promise<void> {},
 
+    async reloadIfChanged(): Promise<boolean> {
+      // 内存实现没有「别的进程」，永远不会重载
+      return false;
+    },
+
     getUser(id: string): User | undefined {
       return users.get(id);
     },

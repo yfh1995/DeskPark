@@ -28,7 +28,7 @@ import {
 
 import { resolveAuthDataDir } from './config';
 
-/** 会改 auth.json 的命令：跑完提示运维「重启服务才生效」。 */
+/** 会改 auth.json 的命令：跑完提示运维「服务会在数秒内自动加载」。 */
 const WRITE_COMMANDS = new Set([
   'user:add',
   'user:disable',
@@ -182,12 +182,9 @@ async function main(): Promise<void> {
   const store = createFileStore(dataDir);
   await store.load();
   process.stdout.write(`数据文件：${store.file}\n`);
-  // 运行中的服务在启动时把 auth.json 读进内存，改动要重启服务才生效——提前说清楚，
-  // 免得运维以为「建了号却登不上」是 bug。
+  // 服务每 3 秒按文件指纹重载一次，所以这里不需要重启；提前说清楚，免得运维多此一举。
   if (WRITE_COMMANDS.has(command)) {
-    process.stdout.write(
-      '提示：若服务正在运行，改动需重启服务后生效（服务启动时加载一次快照）。\n',
-    );
+    process.stdout.write('提示：若服务正在运行，会在数秒内自动加载本次改动（无需重启）。\n');
   }
 
   const now = Date.now();
