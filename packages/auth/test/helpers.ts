@@ -122,6 +122,14 @@ export function createMemoryStore(): AuthStore {
     listSessionsOf: (userId) => [...sessions.values()].filter((s) => s.userId === userId),
     listInvites: () => [...invites.values()],
     upsertUser: (user) => writeUser(user),
+    deleteUser: (id) => {
+      const victim = users.get(id);
+      if (victim !== undefined) byName.delete(normalizeUsername(victim.username));
+      users.delete(id);
+      for (const [sid, session] of [...sessions]) {
+        if (session.userId === id) sessions.delete(sid);
+      }
+    },
     upsertSession: (session) => {
       sessions.set(session.id, { ...session });
     },
@@ -172,6 +180,10 @@ export function createMemoryStore(): AuthStore {
 
     async upsertUser(user: User): Promise<void> {
       return mutex.run(async () => writeUser(user));
+    },
+
+    async deleteUser(id: string): Promise<void> {
+      return mutex.run(async () => tx.deleteUser(id));
     },
 
     getSession(id: string): Session | undefined {

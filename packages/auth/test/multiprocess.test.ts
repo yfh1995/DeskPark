@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { T0, fakeSession, fakeUser } from './helpers';
+import { T0, fakeInvite, fakeSession, fakeUser } from './helpers';
 import { AUTH_FILE_NAME, AUTH_STORE_VERSION, HOUR_MS } from '../src/constants';
-import type { Session, User } from '../src/model';
+import type { Invite, Session, User } from '../src/model';
+import { authenticate, touchSession } from '../src/session';
 import { createFileStore } from '../src/store';
 import type { AuthStore, AuthStoreSnapshot } from '../src/store';
+import { changePassword, recordLogin, setDisabled } from '../src/user';
 
 let dir = '';
 
@@ -162,5 +164,119 @@ describe('多进程共用同一个账号库', () => {
     await store.load();
     await store.upsertUser(user('carol'));
     expect((await readDisk()).users.map((u) => u.username)).toEqual(['carol']);
+  });
+});
+
+/**
+ * 「删除 / 禁用 / 核销」在跨进程合并里必须压过「更新」。
+ * 这些用例模拟审查员实测到的两个反向缺陷：服务端续期把 CLI 吊销的会话写回、记录登录把禁用状态回滚。
+ */
+describe('删除与禁用不会被服务端写回（墓碑与字段级合并）', () => {
+  it('CLI 改密吊销会话后，服务端续期不会把它复活', async () => {
+    const service = createFileStore(dir); // A：常驻服务
+    const cli = createFileStore(dir); // B：管理 CLI
+    await service.load();
+    await cli.load();
+
+    await service.upsertUser(user('bob'));
+    const session = fakeSession({
+      id: 'sess-1',
+      userId: 'id-bob',
+      createdAt: T0,
+      lastSeenAt: T0,
+      expiresAt: T0 + HOUR_MS,
+    });
+    await service.upsertSession(session);
+
+    await expect(cli.reloadIfChanged()).resolves.toBe(true);
+    expect(cli.getSession('sess-1')).toBeDefined();
+
+    // CLI 改密：事务内换哈希 + 吊销该用户全部会话
+    const bob = cli.getUser('id-bob');
+    if (bob === undefined) throw new Error('CLI 没看到 bob');
+    const changed = await changePassword(cli, bob, 'brand-new-password');
+    expect(changed.ok).toBe(true);
+    expect(cli.getSession('sess-1')).toBeUndefined();
+    expect((await readDisk()).sessions.map((s) => s.id)).not.toContain('sess-1');
+
+    // 服务端在 60s 节流到期后对同一个会话做一次续期落盘
+    const stored = service.getSession('sess-1');
+    if (stored === undefined) throw new Error('服务端没看到会话');
+    await service.upsertSession(touchSession(stored, Date.now() + HOUR_MS));
+
+    expect((await readDisk()).sessions.map((s) => s.id)).not.toContain('sess-1');
+    await service.reloadIfChanged();
+    await expect(authenticate(service, 'sess-1', Date.now())).resolves.toBeUndefined();
+  });
+
+  it('CLI 禁用账号后，服务端记录登录不会把 disabled 改回 false', async () => {
+    const service = createFileStore(dir);
+    const cli = createFileStore(dir);
+    await service.load();
+    await cli.load();
+    await service.upsertUser(user('bob'));
+
+    await expect(cli.reloadIfChanged()).resolves.toBe(true);
+    const bob = cli.getUser('id-bob');
+    if (bob === undefined) throw new Error('CLI 没看到 bob');
+    await setDisabled(cli, bob, true);
+    expect((await readDisk()).users.find((u) => u.id === 'id-bob')?.disabled).toBe(true);
+
+    // 服务端手上是禁用前的陈旧对象；recordLogin 不得整条写回
+    const stale = service.getUser('id-bob');
+    if (stale === undefined) throw new Error('服务端没看到 bob');
+    const updated = await recordLogin(service, stale, Date.now());
+    expect(updated).toBe(true);
+
+    expect((await readDisk()).users.find((u) => u.id === 'id-bob')?.disabled).toBe(true);
+    expect(service.getUser('id-bob')?.disabled).toBe(true);
+  });
+
+  it('已核销的邀请码不会被另一个进程改回未核销', async () => {
+    const service = createFileStore(dir);
+    const cli = createFileStore(dir);
+    await service.load();
+    await cli.load();
+
+    const invite: Invite = fakeInvite({ code: 'ABCD2345', createdAt: T0 });
+    await service.upsertInvite(invite);
+    await expect(cli.reloadIfChanged()).resolves.toBe(true);
+
+    const consumed: Invite = { ...invite, usedBy: 'id-bob', usedAt: T0 + HOUR_MS };
+    await cli.upsertInvite(consumed);
+
+    // 服务端用内存里那份「未核销」记录写回
+    const local = service.listInvites().find((item) => item.code === 'ABCD2345');
+    if (local === undefined) throw new Error('服务端没看到邀请码');
+    await service.upsertInvite(local);
+
+    const onDisk = (await readDisk()).invites.find((item) => item.code === 'ABCD2345');
+    expect(onDisk?.usedBy).toBe('id-bob');
+    expect(service.listInvites().find((item) => item.code === 'ABCD2345')?.usedBy).toBe('id-bob');
+  });
+
+  it('墓碑跨进程：删除的用户在第三个进程里读不回来，陈旧进程重载后也不会复活', async () => {
+    const cli = createFileStore(dir);
+    await cli.load();
+    await cli.upsertUser(user('bob'));
+
+    // 另一个进程先加载（内存里有 bob），随后 CLI 删除
+    const stale = createFileStore(dir);
+    await stale.load();
+    expect(stale.getUser('id-bob')).toBeDefined();
+
+    await cli.deleteUser('id-bob');
+    const disk = await readDisk();
+    expect(disk.users).toEqual([]);
+    expect(disk.tombstones?.users?.['id-bob']).toBeGreaterThan(0);
+
+    // 全新的第三个进程：读盘后该用户不存在
+    const fresh = createFileStore(dir);
+    await fresh.load();
+    expect(fresh.listUsers()).toEqual([]);
+
+    // 陈旧进程重载：墓碑把它压掉，不允许复活
+    await expect(stale.reloadIfChanged()).resolves.toBe(true);
+    expect(stale.getUser('id-bob')).toBeUndefined();
   });
 });

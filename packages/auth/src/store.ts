@@ -2,10 +2,21 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { AUTH_FILE_NAME, AUTH_STORE_VERSION } from './constants';
+import { ABSOLUTE_TTL_MS, AUTH_FILE_NAME, AUTH_STORE_VERSION } from './constants';
 import type { Invite, Session, User } from './model';
 import { createMutex } from './mutex';
 import { normalizeUsername } from './password';
+
+/**
+ * 墓碑：id -> 删除时间（ms）。删除是权威操作，墓碑随快照一起落盘，
+ * 否则另一个持有旧内存的进程（服务端续期、记录登录）会把它复活。
+ * 旧版本文件没有这个字段，读取时按空处理。
+ */
+export interface StoreTombstones {
+  users: Record<string, number>;
+  sessions: Record<string, number>;
+  invites: Record<string, number>;
+}
 
 /** auth.json 的完整结构（version 用于日后迁移，第一版只认 1）。 */
 export interface AuthStoreSnapshot {
@@ -13,6 +24,7 @@ export interface AuthStoreSnapshot {
   users: User[];
   sessions: Session[];
   invites: Invite[];
+  tombstones?: StoreTombstones;
 }
 
 export interface AuthStore {
@@ -23,6 +35,8 @@ export interface AuthStore {
   getUserByName(username: string): User | undefined;
   listUsers(): User[];
   upsertUser(user: User): Promise<void>;
+  /** 删除账号（连带其会话），并留下不可被其他进程复活的墓碑。 */
+  deleteUser(id: string): Promise<void>;
   getSession(id: string): Session | undefined;
   listSessionsOf(userId: string): Session[];
   upsertSession(session: Session): Promise<void>;
@@ -62,6 +76,7 @@ export interface AuthTx {
   listSessionsOf(userId: string): Session[];
   listInvites(): Invite[];
   upsertUser(user: User): void;
+  deleteUser(id: string): void;
   upsertSession(session: Session): void;
   deleteSession(id: string): void;
   deleteSessionsOf(userId: string, exceptId?: string): void;
@@ -147,6 +162,20 @@ function isInvite(value: unknown): value is Invite {
   );
 }
 
+/** 墓碑字段解析：旧文件没有该字段（或内容被手改坏）时按空处理，不报错。 */
+function parseTombstones(raw: unknown): StoreTombstones {
+  const pick = (value: unknown): Record<string, number> => {
+    const out: Record<string, number> = {};
+    if (!isRecord(value)) return out;
+    for (const [key, ts] of Object.entries(value)) {
+      if (typeof ts === 'number' && Number.isFinite(ts)) out[key] = ts;
+    }
+    return out;
+  };
+  if (!isRecord(raw)) return { users: {}, sessions: {}, invites: {} };
+  return { users: pick(raw.users), sessions: pick(raw.sessions), invites: pick(raw.invites) };
+}
+
 function parseSnapshot(text: string): AuthStoreSnapshot {
   let parsed: unknown;
   try {
@@ -170,7 +199,13 @@ function parseSnapshot(text: string): AuthStoreSnapshot {
   if (!Array.isArray(invites) || !invites.every(isInvite)) {
     throw new Error(`${AUTH_FILE_NAME} 结构非法：invites`);
   }
-  return { version: AUTH_STORE_VERSION, users, sessions, invites };
+  return {
+    version: AUTH_STORE_VERSION,
+    users,
+    sessions,
+    invites,
+    tombstones: parseTombstones(parsed.tombstones),
+  };
 }
 
 /* ------------------------------ 跨进程同步 -------------------------------- */
@@ -314,16 +349,31 @@ export function createFileStore(dir: string): AuthStore {
   /** 上次 load / flush 之后磁盘的指纹；对不上就说明别的进程改过文件。 */
   let known: StoreFingerprint | null = null;
   /**
-   * 本进程改过 / 删掉的记录（按 id、code）。落盘时若发现磁盘被别的进程改过，
+   * 本进程改过的记录（按 id、code）。落盘时若发现磁盘被别的进程改过，
    * 就以磁盘为基线、只叠加这些记录，而不是拿内存快照整份覆盖——
    * 否则 CLI 刚建的账号会被服务进程的下一次 flush 抹掉（真实数据丢失）。
    */
   const dirtyUsers = new Set<string>();
-  const deletedUsers = new Set<string>();
   const dirtySessions = new Set<string>();
-  const deletedSessions = new Set<string>();
   const dirtyInvites = new Set<string>();
-  const deletedInvites = new Set<string>();
+  /**
+   * 墓碑：删除是权威操作，落盘后任何进程都不得复活。
+   * 这是「CLI 吊销的会话被服务端续期写回」的反向防线。
+   */
+  const deadUsers = new Map<string, number>();
+  const deadSessions = new Map<string, number>();
+  const deadInvites = new Map<string, number>();
+  /** 本进程新建的记录：只有它们允许在磁盘缺失时（重新）出现。 */
+  const createdUsers = new Set<string>();
+  const createdSessions = new Set<string>();
+  const createdInvites = new Set<string>();
+  /**
+   * 本进程动过管理字段（密码/禁用/角色/用户名）的用户：这些字段本地可以压过磁盘。
+   * 由 writeUser 读写前后对比自动识别，CLI 与 api 改密都走同一处，不需要调用方声明。
+   */
+  const adminTouchedUsers = new Set<string>();
+  /** 本进程是否有待落盘改动（含删除）。 */
+  let touched = false;
   /** 唯一的一条互斥队列：写操作与 withLock 事务都排在这条队上。 */
   const mutex = createMutex();
 
@@ -337,6 +387,11 @@ export function createFileStore(dir: string): AuthStore {
       users: [...users.values()],
       sessions: [...sessions.values()],
       invites: [...invites.values()],
+      tombstones: {
+        users: Object.fromEntries(deadUsers),
+        sessions: Object.fromEntries(deadSessions),
+        invites: Object.fromEntries(deadInvites),
+      },
     };
   }
 
@@ -348,72 +403,128 @@ export function createFileStore(dir: string): AuthStore {
 
   function markUserDirty(id: string): void {
     dirtyUsers.add(id);
-    deletedUsers.delete(id);
+    touched = true;
   }
 
   function markSessionDirty(id: string): void {
     dirtySessions.add(id);
-    deletedSessions.delete(id);
-  }
-
-  function markSessionDeleted(id: string): void {
-    dirtySessions.delete(id);
-    deletedSessions.add(id);
+    touched = true;
   }
 
   function markInviteDirty(code: string): void {
     dirtyInvites.add(code);
-    deletedInvites.delete(code);
+    touched = true;
+  }
+
+  /** 会话若在墓碑里，墓碑时间不晚于它的创建时间则视为已删除。 */
+  function isSessionBuried(session: Session): boolean {
+    const ts = deadSessions.get(session.id);
+    return ts !== undefined && ts >= session.createdAt;
+  }
+
+  /** 用户若在墓碑里，墓碑不早于创建时间则视为已删除。 */
+  function isUserBuried(user: User): boolean {
+    const ts = deadUsers.get(user.id);
+    return ts !== undefined && ts >= user.createdAt;
+  }
+
+  function burySession(id: string, ts: number): void {
+    deadSessions.set(id, ts);
+    createdSessions.delete(id);
+    dirtySessions.delete(id);
+    sessions.delete(id);
+    touched = true;
+  }
+
+  function buryUser(id: string, ts: number): void {
+    const victim = users.get(id);
+    deadUsers.set(id, ts);
+    createdUsers.delete(id);
+    adminTouchedUsers.delete(id);
+    dirtyUsers.delete(id);
+    if (victim !== undefined) {
+      usersByName.delete(normalizeUsername(victim.username));
+      users.delete(id);
+    }
+    for (const session of [...sessions.values()]) {
+      if (session.userId === id) burySession(session.id, ts);
+    }
+    touched = true;
   }
 
   function hasChanges(): boolean {
-    return (
-      dirtyUsers.size > 0 ||
-      deletedUsers.size > 0 ||
-      dirtySessions.size > 0 ||
-      deletedSessions.size > 0 ||
-      dirtyInvites.size > 0 ||
-      deletedInvites.size > 0
-    );
+    return touched || dirtyUsers.size > 0 || dirtySessions.size > 0 || dirtyInvites.size > 0;
   }
 
   function clearChanges(): void {
     dirtyUsers.clear();
-    deletedUsers.clear();
     dirtySessions.clear();
-    deletedSessions.clear();
     dirtyInvites.clear();
-    deletedInvites.clear();
+    // 管理字段已经落盘，之后一律以磁盘为准（避免长期霸占管理字段的写权）
+    adminTouchedUsers.clear();
+    touched = false;
   }
 
   interface ChangeLog {
     dirtyUsers: string[];
-    deletedUsers: string[];
     dirtySessions: string[];
-    deletedSessions: string[];
     dirtyInvites: string[];
-    deletedInvites: string[];
+    deadUsers: [string, number][];
+    deadSessions: [string, number][];
+    deadInvites: [string, number][];
+    createdUsers: string[];
+    createdSessions: string[];
+    createdInvites: string[];
+    adminTouchedUsers: string[];
+    touched: boolean;
   }
 
   function snapshotChanges(): ChangeLog {
     return {
       dirtyUsers: [...dirtyUsers],
-      deletedUsers: [...deletedUsers],
       dirtySessions: [...dirtySessions],
-      deletedSessions: [...deletedSessions],
       dirtyInvites: [...dirtyInvites],
-      deletedInvites: [...deletedInvites],
+      deadUsers: [...deadUsers.entries()],
+      deadSessions: [...deadSessions.entries()],
+      deadInvites: [...deadInvites.entries()],
+      createdUsers: [...createdUsers],
+      createdSessions: [...createdSessions],
+      createdInvites: [...createdInvites],
+      adminTouchedUsers: [...adminTouchedUsers],
+      touched,
     };
   }
 
   function restoreChanges(log: ChangeLog): void {
     clearChanges();
     for (const id of log.dirtyUsers) dirtyUsers.add(id);
-    for (const id of log.deletedUsers) deletedUsers.add(id);
     for (const id of log.dirtySessions) dirtySessions.add(id);
-    for (const id of log.deletedSessions) deletedSessions.add(id);
     for (const code of log.dirtyInvites) dirtyInvites.add(code);
-    for (const code of log.deletedInvites) deletedInvites.add(code);
+    for (const map of [deadUsers, deadSessions, deadInvites]) map.clear();
+    for (const [id, ts] of log.deadUsers) deadUsers.set(id, ts);
+    for (const [id, ts] of log.deadSessions) deadSessions.set(id, ts);
+    for (const [code, ts] of log.deadInvites) deadInvites.set(code, ts);
+    for (const set of [createdUsers, createdSessions, createdInvites, adminTouchedUsers])
+      set.clear();
+    for (const id of log.createdUsers) createdUsers.add(id);
+    for (const id of log.createdSessions) createdSessions.add(id);
+    for (const code of log.createdInvites) createdInvites.add(code);
+    for (const id of log.adminTouchedUsers) adminTouchedUsers.add(id);
+    touched = log.touched;
+  }
+
+  /** 把磁盘上的墓碑并入本地（取较新时间戳），之后本地 flush 会继续把它们写回去。 */
+  function adoptTombstones(from: StoreTombstones | undefined): void {
+    const adopt = (map: Map<string, number>, disk: Record<string, number> | undefined): void => {
+      if (disk === undefined) return;
+      for (const [key, ts] of Object.entries(disk)) {
+        const current = map.get(key);
+        if (current === undefined || ts > current) map.set(key, ts);
+      }
+    };
+    adopt(deadUsers, from?.users);
+    adopt(deadSessions, from?.sessions);
+    adopt(deadInvites, from?.invites);
   }
 
   /* --------------------------------- 落盘 --------------------------------- */
@@ -443,48 +554,160 @@ export function createFileStore(dir: string): AuthStore {
   }
 
   /**
-   * 合并：磁盘快照为基线，叠加本进程改过 / 删掉的记录，其余一律保留磁盘版本。
-   * 这是「CLI 建号不被服务覆盖」的核心——只写自己碰过的那几条。
+   * 用户合并：管理字段（密码/禁用/角色/用户名）以磁盘为准，运行期字段以本地为准。
+   * 只有本进程动过管理字段（或被本进程新建）时才允许本地压过磁盘。
+   */
+  function mergeUser(onDisk: User, mine: User): User {
+    // 只有「本进程改过管理字段且还没落盘」时才算数；落盘一次之后 adminTouched 会被清掉，
+    // 否则这个进程会一直用内存里的旧 disabled/pw 压过管理 CLI 刚写的值。
+    const adminWins = adminTouchedUsers.has(mine.id);
+    const base = adminWins ? mine : onDisk;
+
+    const merged: User = {
+      id: base.id,
+      username: adminWins ? mine.username : onDisk.username,
+      displayName: mine.displayName.length > 0 ? mine.displayName : onDisk.displayName,
+      pw: adminWins ? mine.pw : onDisk.pw,
+      role: adminWins ? mine.role : onDisk.role,
+      disabled: adminWins ? mine.disabled : onDisk.disabled,
+      createdAt: Math.min(onDisk.createdAt, mine.createdAt),
+      // 运行期字段：登录时间取较大值，避免本地更晚的登录被磁盘旧值盖掉
+      lastLoginAt: Math.max(onDisk.lastLoginAt, mine.lastLoginAt),
+    };
+    const avatar = mine.avatar ?? onDisk.avatar;
+    if (avatar !== undefined) merged.avatar = avatar;
+    return merged;
+  }
+
+  /** 会话合并：谁更晚活跃听谁的，有效期取较晚者（外部可能续期过）。 */
+  function mergeSession(onDisk: Session, mine: Session): Session {
+    const newer = mine.lastSeenAt > onDisk.lastSeenAt ? mine : onDisk;
+    return {
+      ...newer,
+      createdAt: Math.min(onDisk.createdAt, mine.createdAt),
+      lastSeenAt: Math.max(onDisk.lastSeenAt, mine.lastSeenAt),
+      expiresAt: Math.max(onDisk.expiresAt, mine.expiresAt),
+    };
+  }
+
+  /** 邀请码合并：先核销者永久有效，已核销的一方不能被改回未核销。 */
+  function mergeInvite(onDisk: Invite, mine: Invite): Invite {
+    if (onDisk.usedBy !== undefined) return onDisk;
+    if (mine.usedBy !== undefined) return mine;
+    const expiresAt = mine.expiresAt ?? onDisk.expiresAt;
+    return expiresAt === undefined
+      ? { ...onDisk, createdAt: Math.min(onDisk.createdAt, mine.createdAt) }
+      : { ...onDisk, createdAt: Math.min(onDisk.createdAt, mine.createdAt), expiresAt };
+  }
+
+  /**
+   * 合并：磁盘快照为基线，叠加本进程改过的记录；删除靠墓碑绝对权威。
+   * 规则要点：
+   * - 有墓碑且墓碑不早于记录创建时间 → 不出现在结果里（除非本进程在墓碑后重建）；
+   * - 本地脏记录若磁盘上已不存在且不是本进程新建 → 丢弃（外部删除优先，不复活）；
+   * - 用户按字段合并，管理员写的密码/禁用状态不会被运行期写入回滚。
    */
   function mergeOntoDisk(disk: AuthStoreSnapshot): AuthStoreSnapshot {
+    // 先并入磁盘墓碑：之后本地写回的快照也带着它们，别的进程同样复活不了
+    adoptTombstones(disk.tombstones);
+
     const mergedUsers = new Map<string, User>();
-    const nameIndex = new Map<string, string>();
-    for (const user of disk.users) {
-      mergedUsers.set(user.id, user);
-      nameIndex.set(normalizeUsername(user.username), user.id);
-    }
-    for (const id of deletedUsers) {
-      const victim = mergedUsers.get(id);
-      if (victim === undefined) continue;
-      mergedUsers.delete(id);
-      const key = normalizeUsername(victim.username);
-      if (nameIndex.get(key) === id) nameIndex.delete(key);
+    for (const user of disk.users) mergedUsers.set(user.id, user);
+    for (const [id, ts] of deadUsers) {
+      const current = mergedUsers.get(id);
+      if (current !== undefined && ts >= current.createdAt) mergedUsers.delete(id);
     }
     for (const id of dirtyUsers) {
       const mine = users.get(id);
       if (mine === undefined) continue;
-      const key = normalizeUsername(mine.username);
+      const onDisk = mergedUsers.get(id);
+      // 磁盘上已经没有且不是本进程新建：外部删除了它，不许复活
+      if (onDisk === undefined && !createdUsers.has(id)) continue;
+      const buried = deadUsers.get(id);
+      if (buried !== undefined && buried >= mine.createdAt) continue;
+      mergedUsers.set(id, onDisk === undefined ? mine : mergeUser(onDisk, mine));
+    }
+
+    // 非脏记录也按字段合并一次：本地更晚的 lastLoginAt / 显示名不会被磁盘旧值盖掉，
+    // 但管理字段仍以磁盘为准（CLI 刚禁用的账号不会在这里被改回启用）。
+    for (const [id, mine] of users) {
+      if (dirtyUsers.has(id)) continue;
+      const onDisk = mergedUsers.get(id);
+      if (onDisk === undefined) continue; // 外部删除优先，不复活
+      const buried = deadUsers.get(id);
+      if (buried !== undefined && buried >= mine.createdAt) continue;
+      mergedUsers.set(id, mergeUser(onDisk, mine));
+    }
+
+    // 用户名唯一：本进程刚写的那份优先，另一条让位
+    const nameIndex = new Map<string, string>();
+    for (const user of [...mergedUsers.values()]) {
+      const key = normalizeUsername(user.username);
       const owner = nameIndex.get(key);
-      // 同名不同 id：本进程刚写的那份优先，磁盘上的同名记录让位（否则索引会重复）
-      if (owner !== undefined && owner !== id) mergedUsers.delete(owner);
-      mergedUsers.set(id, mine);
-      nameIndex.set(key, id);
+      if (owner === undefined) {
+        nameIndex.set(key, user.id);
+        continue;
+      }
+      const keepMine = dirtyUsers.has(user.id);
+      if (keepMine) {
+        mergedUsers.delete(owner);
+        nameIndex.set(key, user.id);
+      } else {
+        mergedUsers.delete(user.id);
+      }
     }
 
     const mergedSessions = new Map<string, Session>();
     for (const session of disk.sessions) mergedSessions.set(session.id, session);
-    for (const id of deletedSessions) mergedSessions.delete(id);
+    for (const [id, ts] of deadSessions) {
+      const current = mergedSessions.get(id);
+      if (current !== undefined && ts >= current.createdAt && !createdSessions.has(id)) {
+        mergedSessions.delete(id);
+      }
+    }
     for (const id of dirtySessions) {
       const mine = sessions.get(id);
-      if (mine !== undefined) mergedSessions.set(id, mine);
+      if (mine === undefined) continue;
+      if (isSessionBuried(mine)) continue;
+      const onDisk = mergedSessions.get(id);
+      if (onDisk === undefined && !createdSessions.has(id)) continue;
+      mergedSessions.set(id, onDisk === undefined ? mine : mergeSession(onDisk, mine));
+    }
+    // 非脏会话也取「更晚活跃」的一方：本进程刚续期、还没到 60s 落盘节流的记录
+    // 不会因为一次重载被退回旧值（否则 7 天滑动续期会莫名缩短）。
+    for (const [id, mine] of sessions) {
+      if (dirtySessions.has(id)) continue;
+      const onDisk = mergedSessions.get(id);
+      if (onDisk === undefined) continue; // 被外部吊销：不复活
+      if (isSessionBuried(mine)) continue;
+      mergedSessions.set(id, mergeSession(onDisk, mine));
+    }
+    // 用户没了的会话一并清掉，别留悬空记录
+    for (const [id, session] of [...mergedSessions]) {
+      if (!mergedUsers.has(session.userId)) mergedSessions.delete(id);
     }
 
     const mergedInvites = new Map<string, Invite>();
     for (const invite of disk.invites) mergedInvites.set(invite.code, invite);
-    for (const code of deletedInvites) mergedInvites.delete(code);
+    for (const [code, ts] of deadInvites) {
+      const current = mergedInvites.get(code);
+      if (current !== undefined && ts >= current.createdAt && !createdInvites.has(code)) {
+        mergedInvites.delete(code);
+      }
+    }
     for (const code of dirtyInvites) {
       const mine = invites.get(code);
-      if (mine !== undefined) mergedInvites.set(code, mine);
+      if (mine === undefined) continue;
+      const onDisk = mergedInvites.get(code);
+      if (onDisk === undefined && !createdInvites.has(code)) continue;
+      mergedInvites.set(code, onDisk === undefined ? mine : mergeInvite(onDisk, mine));
+    }
+    // 非脏邀请码同样让「已核销」一方胜出，避免一次重载把核销状态读丢
+    for (const [code, mine] of invites) {
+      if (dirtyInvites.has(code)) continue;
+      const onDisk = mergedInvites.get(code);
+      if (onDisk === undefined) continue;
+      mergedInvites.set(code, mergeInvite(onDisk, mine));
     }
 
     return {
@@ -492,6 +715,11 @@ export function createFileStore(dir: string): AuthStore {
       users: [...mergedUsers.values()],
       sessions: [...mergedSessions.values()],
       invites: [...mergedInvites.values()],
+      tombstones: {
+        users: Object.fromEntries(deadUsers),
+        sessions: Object.fromEntries(deadSessions),
+        invites: Object.fromEntries(deadInvites),
+      },
     };
   }
 
@@ -541,19 +769,13 @@ export function createFileStore(dir: string): AuthStore {
   }
 
   /**
-   * 重载语义：用户 / 邀请码以磁盘为准（CLI 刚写的新状态）；
-   * 会话按 id 合并，lastSeenAt 取较新者——内存里刚续期、还没到 60 秒落盘节流的会话
-   * 不会因为一次重载被退回旧值（否则 7 天滑动续期会莫名缩短）。
+   * 重载：走与落盘相同的合并规则（磁盘为基线 + 本进程脏记录 + 墓碑权威），
+   * 这样「CLI 吊销的会话」「CLI 禁用的账号」在重载后立刻生效，而本进程刚续期
+   * 但还没落盘的会话不会被磁盘旧值退回。
    */
   function applyReloaded(data: AuthStoreSnapshot): void {
-    const mergedSessions = data.sessions.map((session) => {
-      const mine = sessions.get(session.id);
-      if (mine !== undefined && mine.lastSeenAt > session.lastSeenAt) {
-        return { ...session, lastSeenAt: mine.lastSeenAt, expiresAt: mine.expiresAt };
-      }
-      return session;
-    });
-    applySnapshot({ ...data, sessions: mergedSessions });
+    // 不清理脏标记：本地改动还在内存里没落盘，交给下一次 flush 一起写
+    applySnapshot(mergeOntoDisk(data));
   }
 
   function applySnapshot(data: AuthStoreSnapshot): void {
@@ -581,7 +803,13 @@ export function createFileStore(dir: string): AuthStore {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT')
-        return { version: AUTH_STORE_VERSION, users: [], sessions: [], invites: [] };
+        return {
+          version: AUTH_STORE_VERSION,
+          users: [],
+          sessions: [],
+          invites: [],
+          tombstones: { users: {}, sessions: {}, invites: {} },
+        };
       throw error;
     }
     return parseSnapshot(text);
@@ -590,7 +818,19 @@ export function createFileStore(dir: string): AuthStore {
   /* ----------------------------- 内存改动原语 ----------------------------- */
   // 所有改动都走这里，只改内存并置脏；落盘时机由调用方（单写操作 / 事务结束）决定。
 
+  /** 管理字段是否变过（密码/禁用/角色/用户名）——变了说明是管理员动作，本地可以压下磁盘。 */
+  function isAdminChange(previous: User, next: User): boolean {
+    return (
+      previous.pw !== next.pw ||
+      previous.disabled !== next.disabled ||
+      previous.role !== next.role ||
+      previous.username !== next.username
+    );
+  }
+
   function writeUser(user: User): void {
+    // 墓碑权威：已被删除的账号不允许任何路径写回（含只改 lastLoginAt 的登录记录）
+    if (isUserBuried(user)) return;
     const key = normalizeUsername(user.username);
     // 落库的用户名必须是归一化后的形态，否则索引与数据会分叉
     if (key !== user.username) {
@@ -601,6 +841,13 @@ export function createFileStore(dir: string): AuthStore {
       throw new Error(`用户名已被占用：${key}`);
     }
     const previous = users.get(user.id);
+    if (previous === undefined) {
+      // 本进程新建：全字段权威，且允许在磁盘缺失时重新出现
+      createdUsers.add(user.id);
+      adminTouchedUsers.add(user.id);
+    } else if (isAdminChange(previous, user)) {
+      adminTouchedUsers.add(user.id);
+    }
     if (previous !== undefined && normalizeUsername(previous.username) !== key) {
       usersByName.delete(normalizeUsername(previous.username));
     }
@@ -610,12 +857,28 @@ export function createFileStore(dir: string): AuthStore {
     markUserDirty(user.id);
   }
 
+  /** 写会话并记账：首次出现在本进程内存里的算「本进程新建」。 */
+  function putSession(session: Session): void {
+    // 墓碑权威：并行窗口里（如 3s 重载刚删掉、调用方还拿着旧对象）不许把它写回来
+    if (isSessionBuried(session)) return;
+    if (!sessions.has(session.id)) createdSessions.add(session.id);
+    sessions.set(session.id, { ...session });
+    markSessionDirty(session.id);
+  }
+
+  function putInvite(invite: Invite): void {
+    const ts = deadInvites.get(invite.code);
+    if (ts !== undefined && ts >= invite.createdAt) return;
+    if (!invites.has(invite.code)) createdInvites.add(invite.code);
+    invites.set(invite.code, { ...invite });
+    markInviteDirty(invite.code);
+  }
+
   function removeSessionsOf(userId: string, exceptId?: string): number {
     let removed = 0;
     for (const [id, session] of [...sessions]) {
       if (session.userId !== userId || id === exceptId) continue;
-      sessions.delete(id);
-      markSessionDeleted(id);
+      burySession(id, Date.now());
       removed += 1;
     }
     return removed;
@@ -625,12 +888,28 @@ export function createFileStore(dir: string): AuthStore {
     let removed = 0;
     for (const [id, session] of [...sessions]) {
       if (now >= session.expiresAt) {
-        sessions.delete(id);
-        markSessionDeleted(id);
+        burySession(id, now);
         removed += 1;
       }
     }
+    gcTombstones(now);
     return removed;
+  }
+
+  /**
+   * 墓碑回收：超过绝对上限（30 天）的墓碑没有存在意义。
+   * 会话墓碑还要确认本进程内存里也不存在该会话，免得把「正在被引用」的删除记录清掉。
+   */
+  function gcTombstones(now: number): void {
+    for (const [id, ts] of [...deadUsers]) {
+      if (now - ts > ABSOLUTE_TTL_MS) deadUsers.delete(id);
+    }
+    for (const [code, ts] of [...deadInvites]) {
+      if (now - ts > ABSOLUTE_TTL_MS) deadInvites.delete(code);
+    }
+    for (const [id, ts] of [...deadSessions]) {
+      if (now - ts > ABSOLUTE_TTL_MS && !sessions.has(id)) deadSessions.delete(id);
+    }
   }
 
   function readTx(): AuthTx {
@@ -645,20 +924,15 @@ export function createFileStore(dir: string): AuthStore {
       listSessionsOf: (userId) => [...sessions.values()].filter((s) => s.userId === userId),
       listInvites: () => [...invites.values()],
       upsertUser: (user) => writeUser(user),
-      upsertSession: (session) => {
-        sessions.set(session.id, { ...session });
-        markSessionDirty(session.id);
-      },
+      deleteUser: (id) => buryUser(id, Date.now()),
+      upsertSession: (session) => putSession(session),
       deleteSession: (id) => {
-        if (sessions.delete(id)) markSessionDeleted(id);
+        if (sessions.has(id)) burySession(id, Date.now());
       },
       deleteSessionsOf: (userId, exceptId) => {
         removeSessionsOf(userId, exceptId);
       },
-      upsertInvite: (invite) => {
-        invites.set(invite.code, { ...invite });
-        markInviteDirty(invite.code);
-      },
+      upsertInvite: (invite) => putInvite(invite),
       sweepExpired: (now) => removeExpired(now),
     };
   }
@@ -672,6 +946,7 @@ export function createFileStore(dir: string): AuthStore {
       await exclusive(async () => {
         if (loaded) return;
         const { data, fingerprint } = await readStable();
+        adoptTombstones(data.tombstones);
         applySnapshot(data);
         known = fingerprint;
         clearChanges();
@@ -714,6 +989,15 @@ export function createFileStore(dir: string): AuthStore {
       });
     },
 
+    async deleteUser(id: string): Promise<void> {
+      await exclusive(async () => {
+        ensureLoaded();
+        if (!users.has(id)) return;
+        buryUser(id, Date.now());
+        await flush();
+      });
+    },
+
     getSession(id: string): Session | undefined {
       ensureLoaded();
       return sessions.get(id);
@@ -727,8 +1011,7 @@ export function createFileStore(dir: string): AuthStore {
     async upsertSession(session: Session): Promise<void> {
       await exclusive(async () => {
         ensureLoaded();
-        sessions.set(session.id, { ...session });
-        markSessionDirty(session.id);
+        putSession(session);
         await flush();
       });
     },
@@ -736,8 +1019,8 @@ export function createFileStore(dir: string): AuthStore {
     async deleteSession(id: string): Promise<void> {
       await exclusive(async () => {
         ensureLoaded();
-        if (!sessions.delete(id)) return;
-        markSessionDeleted(id);
+        if (!sessions.has(id)) return;
+        burySession(id, Date.now());
         await flush();
       });
     },
@@ -766,8 +1049,7 @@ export function createFileStore(dir: string): AuthStore {
     async upsertInvite(invite: Invite): Promise<void> {
       await exclusive(async () => {
         ensureLoaded();
-        invites.set(invite.code, { ...invite });
-        markInviteDirty(invite.code);
+        putInvite(invite);
         await flush();
       });
     },

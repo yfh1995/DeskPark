@@ -50,10 +50,18 @@ export function resolveAuthDataDir(env: Record<string, string | undefined> = pro
   return resolve(base, '..', DATA_DIR_NAME);
 }
 
-/** AUTH_MODE：默认 on；只有显式 off 才关，不认识的值按 on 处理并在日志里提示。 */
+/** 未知取值的告警（启动日志一行，不静默降级）。 */
+function warnUnknown(name: string, raw: string | undefined, fallback: string): void {
+  const value = (raw ?? '').trim();
+  if (value.length === 0) return;
+  console.warn(`[auth] 未知 ${name}=${value}，按 ${fallback} 处理`);
+}
+
+/** AUTH_MODE：默认 on；只有显式 off 才关，不认识的值按 on 处理并告警。 */
 export function resolveAuthMode(env: Record<string, string | undefined> = process.env): AuthMode {
   const raw = (env.AUTH_MODE ?? '').trim().toLowerCase();
   if (raw === 'off') return 'off';
+  if (raw !== 'on') warnUnknown('AUTH_MODE', env.AUTH_MODE, 'on');
   return 'on';
 }
 
@@ -63,5 +71,6 @@ export function resolveRegistrationMode(
 ): RegistrationMode {
   const raw = (env.AUTH_REGISTRATION_MODE ?? '').trim().toLowerCase();
   if (raw === 'closed' || raw === 'invite' || raw === 'open') return raw;
+  warnUnknown('AUTH_REGISTRATION_MODE', env.AUTH_REGISTRATION_MODE, 'invite');
   return 'invite';
 }

@@ -145,15 +145,24 @@ export async function registerUser(
   });
 }
 
-/** 登录成功时更新 lastLoginAt。 */
+/**
+ * 登录成功时更新 lastLoginAt。
+ *
+ * 必须事务内重读当前用户、只改 lastLoginAt：调用方手里的 `user` 可能是几十秒前的快照，
+ * 整条写回会把管理 CLI 刚写的 disabled / 密码冲掉（跨进程「禁用被回滚」的实际成因）。
+ * 用户已被删除时返回 false，且不复活它。
+ */
 export async function recordLogin(
   store: AuthStore,
   user: User,
   now: number = Date.now(),
-): Promise<User> {
-  const next: User = { ...user, lastLoginAt: now };
-  await store.upsertUser(next);
-  return next;
+): Promise<boolean> {
+  return store.withLock((tx) => {
+    const current = tx.getUser(user.id);
+    if (current === undefined) return false;
+    tx.upsertUser({ ...current, lastLoginAt: now });
+    return true;
+  });
 }
 
 export async function setDisplayName(
