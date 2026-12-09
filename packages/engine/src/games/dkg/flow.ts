@@ -130,6 +130,64 @@ export function waitingIn(w: DkgWindow, seat: Seat): boolean {
   return w.required[seat] && w.decisions[seat] === null;
 }
 
+/**
+ * 窗口的串行顺序：座次升序（只是把源位自己排除掉），与 `resolveWindow` 里的
+ * `order = others(state, source)` 逐项一致；报胡窗口没有源位，同样是座次升序。
+ *
+ * 串行不等于同时表态：`activeSeats` 每次只放出一家，表态完才放下一个，
+ * 因此同一优先级里「先表态者」必然就是结算时 `order.find` 命中的那一家，
+ * 结算结果与原来多家同时表态时逐字相同。
+ */
+export function claimOrder(state: DkgState, w: DkgWindow): Seat[] {
+  return w.source === null ? seatsOf(state) : others(state, w.source);
+}
+
+/** 表态优先级：能胡 > 杠 > 碰（与 `resolveWindow` 的结算顺序同源） */
+function claimTier(opts: readonly DkgClaimOpt[]): number {
+  if (opts.includes('hu')) return 0;
+  if (opts.includes('gang')) return 1;
+  if (opts.includes('peng')) return 2;
+  return 3;
+}
+
+/** 当前该表态的那一家；null 表示窗口内已无人待表态 */
+export function currentClaimant(state: DkgState): Seat | null {
+  const w = state.window;
+  if (!w) return null;
+  let pick: Seat | null = null;
+  let pickTier = Number.POSITIVE_INFINITY;
+  for (const s of claimOrder(state, w)) {
+    if (!waitingIn(w, s)) continue;
+    const tier = claimTier(w.options[s] ?? []);
+    if (tier < pickTier) {
+      pickTier = tier;
+      pick = s;
+    }
+  }
+  return pick;
+}
+
+/**
+ * 高优先级表态一旦落地，被压制的待表态座位直接记为「过」。
+ *
+ * `resolveWindow` 只在无人胡时才看杠 / 碰，所以这些座位的表态不可能改变结果；
+ * 若还让它们各自再等一步，玩家会被要求点一个注定被忽略的按钮（甚至是在别人
+ * 已经胡下来的牌上碰），所以每次表态后清一遍。报胡窗口没有压制关系，不处理。
+ */
+export function passDominated(state: DkgState): void {
+  const w = state.window;
+  if (!w || w.kind === 'bao') return;
+  const huDecided = w.decisions.some((d) => d?.type === 'hu');
+  const strong = huDecided || w.decisions.some((d) => d?.type === 'gang' || d?.type === 'peng');
+  if (!strong) return;
+  for (const s of seatsOf(state)) {
+    if (!waitingIn(w, s)) continue;
+    // 已经有人胡：能胡的座位仍要表态（一炮多响），其余全被压制
+    if (huDecided && (w.options[s] ?? []).includes('hu')) continue;
+    w.decisions[s] = { type: 'pass' };
+  }
+}
+
 type EventInput = DkgEvent extends infer E ? (E extends unknown ? Omit<E, 'seq'> : never) : never;
 
 export function pushEvent(state: DkgState, e: EventInput): void {

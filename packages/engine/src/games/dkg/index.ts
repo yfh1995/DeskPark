@@ -11,13 +11,14 @@ import {
   openClaims,
   openQing,
   openRob,
+  passDominated,
   payKong,
   pushEvent,
   resolveWindow,
+  currentClaimant,
   selfDrawWin,
   startRound,
   visibleCounts,
-  waitingIn,
   windowDone,
 } from './flow';
 import { dkgBot } from './bot';
@@ -44,7 +45,9 @@ export {
   openQing as _openQing,
   openRob as _openRob,
   others,
+  passDominated,
   payKong as _payKong,
+  currentClaimant as _currentClaimant,
   resolveWindow as _resolveWindow,
   ronWins as _ronWins,
   selfDrawWin as _selfDrawWin,
@@ -84,7 +87,8 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
     minPlayers: 3,
     maxPlayers: 4,
     defaultPlayers: 4,
-    botDelayMs: [450, 950],
+    // #37：机器人每个动作固定 1s（lo === hi 时引擎取 delay = lo，见 core/table.ts:256）
+    botDelayMs: [1000, 1000],
     rules: [
       '崇州断卡钩：只用条、筒两门，每种 4 张共 72 张，不能吃，可以碰、杠、胡；3 人局同样 72 张。',
       '和牌形是 3 个面子 + 1 将，共 11 张；杠算一个面子。胡分 = 2 的番数次方，底分恒为 1。',
@@ -174,8 +178,11 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       return state.players.map((_, s) => s).filter((s) => !state.ready[s]);
     }
     if (state.window) {
-      const w = state.window;
-      return state.players.map((_, s) => s).filter((s) => waitingIn(w, s));
+      // #37 碰杠胡窗口串行：同一时刻只放出一家表态（胡 > 杠 > 碰，同级按座次），
+      // 它表态后 `decisions` 落值，`waitingIn` 自然放出下一家，于是牌桌一次只排
+      // 一个 timer（core/table.ts 对每个 active 座位各排一个），天然 1s 一步。
+      const seat = currentClaimant(state);
+      return seat === null ? [] : [seat];
     }
     if (state.phase === 'play') return [state.turn];
     return [];
@@ -266,6 +273,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       case 'hu': {
         if (state.window) {
           state.window.decisions[seat] = action;
+          passDominated(state);
           if (windowDone(state.window)) resolveWindow(state);
           return state;
         }
@@ -275,6 +283,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       case 'gang': {
         if (state.window) {
           state.window.decisions[seat] = action;
+          passDominated(state);
           if (windowDone(state.window)) resolveWindow(state);
           return state;
         }
@@ -300,6 +309,7 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       case 'pass': {
         const w = state.window!;
         w.decisions[seat] = action;
+        passDominated(state);
         if (windowDone(w)) resolveWindow(state);
         return state;
       }

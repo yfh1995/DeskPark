@@ -1134,3 +1134,216 @@ describe('dkg 准备阶段人工门', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// #37 机器人节奏：每步固定 1s + 碰杠胡窗口串行
+//
+// 串行顺序（与 `resolveWindow` 的结算顺序同源）：
+//   1. 只有一家有选择 → 就是它自己（单座位窗口）；
+//   2. 多家有选择 → 能胡者优先，其次杠，最后碰；同一优先级按座次升序，
+//      与结算里的 `order = others(state, source)` 逐项对齐（碰杠胡窗口）；
+//   3. 报胡窗口没有源位，按座次升序；
+//   4. 一旦有人胡，只能胡的座位仍要表态（一炮多响），其余杠/碰被压制；
+//      一旦有人杠或碰，后面同级的座位都被压制——否则会让人点一个注定被忽略的按钮。
+
+describe('dkg 机器人节奏（1s / 窗口串行）', () => {
+  const bots = (n: number) => players(n);
+  const opts = { ...def.defaultOptions, rounds: 8 };
+
+  it('元数据：每步固定 1000ms（lo === hi，引擎取 delay = lo）', () => {
+    expect(def.meta.botDelayMs).toEqual([1000, 1000]);
+    const [lo, hi] = def.meta.botDelayMs!;
+    // core/table.ts: delay = lo + Math.random() * (hi - lo) → lo === hi 时恒为 1000
+    expect(lo).toBe(hi);
+  });
+
+  it('单座位窗口：activeSeats 只返回这一家；全部 pass 后回到出牌者下家', () => {
+    const s = craft(['33p147s258p69p', '147s258p369s', '147s258p369s1p']);
+    s.wall = [tile('9p'), tile('9p'), tile('9p')];
+    dk._openClaims(s, 1, tile('3p'));
+    expect(s.window!.options[0]).toEqual(['peng', 'pass']);
+    expect(def.activeSeats(s)).toEqual([0]);
+    expect(dk._currentClaimant(s)).toBe(0);
+
+    const next = def.apply(s, 0, { type: 'pass' });
+    expect(next.window).toBeNull();
+    expect(next.turn).toBe(2); // nextActive(1) = 2
+    expect(next.drawnThisTurn).not.toBeNull();
+  });
+
+  it('双家可碰：同优先级按座次排队，前一家表态后才轮到后一家', () => {
+    // 真实 72 张牌堆不可能出现两家各 2 张同牌（2 + 2 + 弃牌 > 4），
+    // 这里是刻意的合成局面，只用来验证「同一优先级的排队顺序」。
+    const s = craft(['33p147s258p69p', '147s258p369s', '33p147s258p69p']);
+    s.wall = [tile('9p')];
+    dk._openClaims(s, 1, tile('3p'));
+    expect(s.window!.options[0]).toContain('peng');
+    expect(s.window!.options[2]).toContain('peng');
+    // 同级按座次升序（= resolveWindow 的 others(state, 1) = [0, 2]）
+    expect(def.activeSeats(s)).toEqual([0]);
+    expect(dk.legalActions(s, 2)).toBeNull();
+    expect(def.validate(s, 2, { type: 'peng' })).not.toBeNull();
+
+    const afterPass = def.apply(s, 0, { type: 'pass' });
+    expect(afterPass.window).not.toBeNull();
+    expect(def.activeSeats(afterPass)).toEqual([2]);
+
+    const afterPeng = def.apply(afterPass, 2, { type: 'peng' });
+    expect(afterPeng.window).toBeNull();
+    expect(afterPeng.players[2].melds).toHaveLength(1);
+    expect(afterPeng.players[0].melds).toHaveLength(0);
+  });
+
+  it('一胡一碰：能胡者先表态，碰家被压制（不会先碰走本该胡的牌）', () => {
+    // 碰家在座次上更靠前（order = [0, 2] 里的第一个），能胡的是 2 号位
+    const s = craft(['55p147s258s69s', '147s258p369s', '222s555s888s5p']);
+    s.wall = [tile('9p'), tile('9p'), tile('9p')];
+    dk._openClaims(s, 1, tile('5p'));
+    expect(s.window!.options[0]).toEqual(['peng', 'pass']);
+    expect(s.window!.options[2]).toContain('hu');
+    // 座次上碰家 0 在胡家 2 前面，但优先级胡 > 碰 → 先问 2
+    expect(def.activeSeats(s)).toEqual([2]);
+    expect(dk.legalActions(s, 0)).toBeNull();
+
+    const next = def.apply(s, 2, { type: 'hu' });
+    expect(next.window).toBeNull(); // 碰家被压制，直接结算
+    expect(next.players[2].won).not.toBeNull();
+    expect(next.players[0].melds).toHaveLength(0);
+    expect(next.players[0].won).toBeNull();
+  });
+
+  it('双家可胡：一炮多响仍然串行表态，两家都胡', () => {
+    const s = craft(['222s555s888s5p', '147s258p369s', '222s555s888s5p']);
+    s.wall = [tile('9p'), tile('9p'), tile('9p')];
+    dk._openClaims(s, 1, tile('5p'));
+    expect(s.window!.options[0]).toContain('hu');
+    expect(s.window!.options[2]).toContain('hu');
+    expect(def.activeSeats(s)).toEqual([0]); // 同级座次升序，先问 0
+
+    const afterOne = def.apply(s, 0, { type: 'hu' });
+    expect(afterOne.window).not.toBeNull(); // 还有一家能胡，窗口不结算
+    expect(def.activeSeats(afterOne)).toEqual([2]);
+
+    const afterBoth = def.apply(afterOne, 2, { type: 'hu' });
+    expect(afterBoth.window).toBeNull();
+    expect(afterBoth.players[0].won).not.toBeNull();
+    expect(afterBoth.players[2].won).not.toBeNull();
+  });
+
+  it('抢杠窗口：同样只放出一家，表态后立即结算', () => {
+    const pungMeld: dk.DkgMeld = {
+      type: 'pung',
+      kind: kind('5p'),
+      tiles: new Pool().tiles('555p'),
+      from: 2,
+    };
+    const s = craft([
+      dkgPlayer('5p123s456s99s', { melds: [pungMeld] }),
+      '123s456s789s5p',
+      '147s258p369s1p',
+      '147s258p369s1p',
+    ]);
+    s.wall = [tile('9p')];
+    s.turn = 0;
+    const five = s.players[0].hand.find((t) => mj.kindOf(t) === kind('5p'))!;
+    const opened = def.apply(s, 0, { type: 'gang', tile: five.id });
+    expect(opened.window?.kind).toBe('rob');
+    const active = def.activeSeats(opened);
+    expect(active).toHaveLength(1);
+    expect(active[0]).toBe(1);
+    for (const other of [2, 3]) expect(dk.legalActions(opened, other)).toBeNull();
+
+    const after = def.apply(opened, 1, { type: 'hu' });
+    expect(after.window).toBeNull();
+    expect(after.players[1].won).not.toBeNull();
+  });
+
+  it('请胡窗口：两家能接也串行，一家表态后才放下一个', () => {
+    const qingHand = '11s22s33s44s55s6p';
+    const s = craft([qingHand, '123s456s789s6p', '123s456s789s6p']);
+    s.wall = [tile('9p'), tile('9p'), tile('9p')];
+    s.turn = 0;
+    const sixP = s.players[0].hand.find((t) => mj.kindOf(t) === kind('6p'))!;
+    s.drawnThisTurn = sixP.id;
+    const opened = def.apply(s, 0, { type: 'qing', tile: sixP.id });
+    expect(opened.window?.kind).toBe('qing');
+    expect(opened.window!.mustHu[1]).toBe(true);
+    expect(opened.window!.mustHu[2]).toBe(true);
+    expect(def.activeSeats(opened)).toEqual([1]);
+    expect(dk.legalActions(opened, 2)).toBeNull();
+
+    const afterOne = def.apply(opened, 1, { type: 'hu' });
+    expect(afterOne.window).not.toBeNull();
+    expect(def.activeSeats(afterOne)).toEqual([2]);
+
+    const afterBoth = def.apply(afterOne, 2, { type: 'hu' });
+    expect(afterBoth.window).toBeNull();
+    expect(afterBoth.players[1].won).not.toBeNull();
+    expect(afterBoth.players[2].won).not.toBeNull();
+  });
+
+  it('报胡窗口：多家可报也串行，按座次一家一家来', () => {
+    const s = craft(['123s456s789s1p', '123s456s789s1p', '147s258p369s']);
+    dk.startRound(s);
+    expect(s.phase).toBe('bao');
+    expect(s.window!.required[0]).toBe(true);
+    expect(s.window!.required[1]).toBe(true);
+    expect(def.activeSeats(s)).toEqual([0]);
+    expect(dk.legalActions(s, 1)).toBeNull();
+
+    const afterOne = def.apply(s, 0, { type: 'bao', declare: false });
+    expect(afterOne.phase).toBe('bao');
+    expect(def.activeSeats(afterOne)).toEqual([1]);
+
+    const afterBoth = def.apply(afterOne, 1, { type: 'bao', declare: false });
+    expect(afterBoth.phase).toBe('play');
+    expect(afterBoth.window).toBeNull();
+  });
+
+  it('牌桌：同一窗口内两家表态相隔 1000ms（串行，不是同时到点）', () => {
+    vi.useFakeTimers();
+    // 两家都能胡同一张：串行表态，一炮多响
+    const s = craft(['222s555s888s5p', '147s258p369s', '222s555s888s5p']);
+    s.wall = [tile('9p'), tile('9p'), tile('9p')];
+    dk._openClaims(s, 1, tile('5p'));
+    const table = new Table(def, bots(3), opts, { initialState: s });
+    try {
+      table.start();
+      const v = table.version;
+      vi.advanceTimersByTime(999);
+      expect(table.version).toBe(v); // 1000ms 之前没人动
+      vi.advanceTimersByTime(1);
+      expect(table.version).toBe(v + 1); // 座次靠前的 2 号位先表态
+      expect(table.state.window).not.toBeNull();
+      expect(table.state.window!.decisions.filter((d) => d?.type === 'hu')).toHaveLength(1);
+
+      vi.advanceTimersByTime(999);
+      expect(table.state.window).not.toBeNull(); // 第二家还没到点
+      expect(table.state.window!.decisions.filter((d) => d?.type === 'hu')).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(table.state.window).toBeNull(); // 第二家表态后才结算
+      expect(table.state.players.filter((p) => p.won)).toHaveLength(2);
+    } finally {
+      table.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('牌桌：连续多步的间隔恒为 1000ms（不再随机 450~950）', () => {
+    vi.useFakeTimers();
+    const table = new Table(def, bots(3), opts, { initialState: setup(3, 5) });
+    try {
+      table.start();
+      for (let i = 0; i < 6; i++) {
+        const v = table.version;
+        vi.advanceTimersByTime(999);
+        expect(table.version).toBe(v);
+        vi.advanceTimersByTime(1);
+        expect(table.version).toBe(v + 1);
+      }
+    } finally {
+      table.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
