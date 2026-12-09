@@ -1,6 +1,6 @@
 import type { Seat } from '../../core/types';
 import { countKinds, kindOf } from '../../mahjong/tiles';
-import { waitingIn, winValue } from './flow';
+import { currentClaimant, waitingIn, winValue } from './flow';
 import { isQingHand } from './rules';
 import type { DkgLegal, DkgState } from './types';
 
@@ -29,6 +29,9 @@ export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
   const w = state.window;
   if (w) {
     if (!waitingIn(w, seat)) return null;
+    // 窗口串行（#37）：还没轮到这一家时不提供任何按钮，否则玩家会看到一个
+    // 点下去被 `act` 判为「还没轮到你」的按钮；优先级与 activeSeats 同源。
+    if (currentClaimant(state) !== seat) return null;
     const opts = w.options[seat] ?? [];
     L.bao = opts.includes('bao');
     L.hu = opts.includes('hu');
