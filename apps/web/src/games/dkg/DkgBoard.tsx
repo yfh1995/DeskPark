@@ -12,6 +12,7 @@ import { useViewport } from '../../lib/media';
 import { playSound } from '../../lib/sound';
 import { useTurnCue } from '../shared/trick';
 import './dkg.css';
+import { announceDkg } from './speech';
 
 type Ctl = GameController<DKG.DkgView, DKG.DkgAction>;
 type Tile = MJ.Tile;
@@ -208,22 +209,28 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   const seen = useRef(v.events.at(-1)?.seq ?? 0);
   const [shouts, setShouts] = useState<{ id: number; seat: number; text: string }[]>([]);
   useEffect(() => {
+    // 新一盘会清空 events 并把 seq 归零（engine `flow.ts` 的 resetRound），
+    // 不复位 seen 则整盘之后的碰杠胡大字与语音都不会再触发
+    const tail = v.events.at(-1)?.seq ?? 0;
+    if (tail < seen.current) seen.current = 0;
     const fresh = v.events.filter((e) => e.seq > seen.current);
     if (!fresh.length) return;
     seen.current = fresh[fresh.length - 1].seq;
     for (const e of fresh) {
+      // 语音必须先于大字过滤：discard / bao 不在 EVENT_TEXT 里，仍可能要播报
+      announceDkg(v, e);
       const text = EVENT_TEXT[e.type];
       if (!text) continue;
       const id = e.seq;
       setShouts((list) => [...list, { id, seat: e.seat, text }]);
-      window.setTimeout(() => setShouts((list) => list.filter((x) => x.id !== id)), 1500);
+      window.setTimeout(() => setShouts((list) => list.filter((x) => x.id !== id)), 1000);
       if (e.type === 'hu' || e.type === 'zimo' || e.type === 'rob' || e.type === 'qing') {
         playSound(e.seat === me ? 'win' : 'chip');
       } else {
         playSound(e.type === 'gang' ? 'bomb' : 'select');
       }
     }
-  }, [v.events, me]);
+  }, [v, me]);
 
   const seatPos = (s: number): Pos => {
     const d = (s - me + n) % n;

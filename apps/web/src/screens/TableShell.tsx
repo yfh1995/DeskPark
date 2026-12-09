@@ -23,6 +23,7 @@ import { characterName } from '../lib/ai/turn';
 import type { GameController } from '../lib/controller';
 import { online, useOnline } from '../lib/online';
 import { playSound } from '../lib/sound';
+import { primeSpeech, stopSpeech } from '../lib/speech';
 import { settings } from '../lib/store';
 import { SettingsSheet } from './SettingsSheet';
 
@@ -155,6 +156,27 @@ export function TableShell({
     const snd = LAST_SOUND[ctl.last.type];
     if (snd) playSound(snd);
   }, [ctl.version, ctl.last]);
+
+  // 语音播报解锁（iOS/微信要求先有用户手势）：
+  // 首次 pointerdown/touchend 时预热一次，切到后台立即停播，避免后台继续出声
+  useEffect(() => {
+    const unlock = () => {
+      primeSpeech();
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchend', unlock);
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('touchend', unlock, { once: true });
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') stopSpeech();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchend', unlock);
+      document.removeEventListener('visibilitychange', onHide);
+    };
+  }, []);
 
   const closeLeave = () => {
     setConfirmLeave(false);
