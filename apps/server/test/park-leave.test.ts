@@ -231,4 +231,60 @@ describe('对局中托管离开', () => {
       hub.dispose();
     }
   });
+
+  it('观战者发 park 走真 leave：spectators 计数减少，并收到 left', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, b, code, room } = setupPlaying(hub);
+      const c = client(hub, 'token-park-spectator-01', '丙');
+      c.hello();
+      c.send({ t: 'join', code });
+
+      // 对局中进场 → 没有座位，成为观战者
+      const joined = c.last('room')!;
+      expect(joined.you.seat).toBe(null);
+      expect(room.spectators.size).toBe(1);
+      expect(joined.room.spectators).toBe(1);
+      const before = room.spectators.size;
+
+      c.send({ t: 'auto', on: true, park: true });
+
+      // 服务端不得把观战者的 park 丢掉：必须走真 leave
+      expect(room.spectators.size).toBe(before - 1);
+      // 房内其他玩家看到的观战人数同步减少（观战者自己已被移出，不会再收到快照）
+      expect(b.last('room')!.room.spectators).toBe(0);
+      expect(c.last('left')).toBeTruthy();
+      expect(hub.clientById(c.playerId)!.roomCode).toBe(null);
+      // 观战者的座位仍是别人的，房间不受影响
+      expect(room.seatOf(a.playerId)).not.toBe(null);
+      // 有人离开不该把房间弄死
+      expect(hub.rooms.has(code)).toBe(true);
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('托管期间改名，回房后座位是新名字（N1）', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, room } = setupPlaying(hub);
+      const seatA = room.seatOf(a.playerId)!;
+      a.send({ t: 'auto', on: true, park: true });
+      // 托管期间（roomCode 已清空）改名
+      a.send({ t: 'rename', name: '新名', avatar: 'cute-panda' });
+      expect(room.seats[seatA].name).toBe('新名');
+      expect(room.seats[seatA].avatar).toBe('cute-panda');
+
+      const back = client(hub, 'token-park-aaaaaaaaaaaa', '新名');
+      back.hello();
+      back.send({ t: 'join', code: room.code });
+
+      expect(room.seats[seatA].name).toBe('新名');
+      expect(room.seats[seatA].avatar).toBe('cute-panda');
+      expect(room.table!.seats[seatA].name).toBe('新名');
+      expect(back.last('room')!.room.seats[seatA].name).toBe('新名');
+    } finally {
+      hub.dispose();
+    }
+  });
 });

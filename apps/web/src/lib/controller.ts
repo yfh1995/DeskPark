@@ -264,6 +264,14 @@ export function useOnlineController(): GameController | null {
         navigate('/');
       },
       parkLeave: () => {
+        // 观战者没有座位，托管无从谈起：退化为真离开（否则服务端丢弃请求，旧卡片会被推回来）
+        if (seat === null) {
+          lastRoom.set({ value: null });
+          online.send({ t: 'leave' });
+          online.clearRoom();
+          navigate('/');
+          return;
+        }
         // 只发托管，不发 leave：座位保留归属，结算仍记在玩家账号上
         online.send({ t: 'auto', on: true, park: true });
         // 本地立刻清房态：首页只留「最近房间」卡片，避免旧的「你在房间」卡（带真实 leave）出现

@@ -59,13 +59,14 @@ export function OnlineRoom({ code }: { code: string }) {
     if (creating && net.room) navigate(`/room/${net.room.code}`, true);
   }, [creating, net.room]);
 
-  // 记下最近进入的房间，供首页「回到房间」使用
+  // 记下最近进入的房间，供首页「回到房间」使用；观战者没有座位，不写（否则「座位仍在」是假承诺）
   const roomCode = room?.code;
   const roomGameId = room?.gameId;
+  const mySeat = net.you?.seat ?? null;
   useEffect(() => {
-    if (!roomCode || !roomGameId) return;
+    if (!roomCode || !roomGameId || mySeat === null) return;
     lastRoom.set({ value: { code: roomCode, gameId: roomGameId, at: Date.now() } });
-  }, [roomCode, roomGameId]);
+  }, [roomCode, roomGameId, mySeat]);
 
   // 房间已解散：提示并清掉本地「最近房间」记录
   useEffect(() => {

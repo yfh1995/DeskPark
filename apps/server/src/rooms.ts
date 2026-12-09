@@ -421,15 +421,16 @@ export class Hub {
       case 'rename': {
         c.name = cleanName(msg.name);
         if (isAvatarId(msg.avatar)) c.avatar = msg.avatar;
-        if (room) {
-          const seat = room.seatOf(c.id);
+        // 托管离开后 c.roomCode 已清空但座位还在：按身份兜底找房间，否则改名对桌上的名字不生效
+        const r = room ?? this.roomOf(c);
+        if (r) {
+          const seat = r.seatOf(c.id);
           if (seat !== null) {
-            room.seats[seat].name = c.name;
-            room.seats[seat].avatar = c.avatar;
-            if (room.table)
-              Object.assign(room.table.seats[seat], { name: c.name, avatar: c.avatar });
+            r.seats[seat].name = c.name;
+            r.seats[seat].avatar = c.avatar;
+            if (r.table) Object.assign(r.table.seats[seat], { name: c.name, avatar: c.avatar });
           }
-          room.broadcastRoom();
+          r.broadcastRoom();
         }
         return;
       }
@@ -472,6 +473,10 @@ export class Hub {
             r.seats[back].connected = true;
             delete r.seats[back].disconnectedAt;
             r.seats[back].parked = false;
+            // 托管期间改过名 / 换了头像：回房时同步到座位与引擎（不重排计时器）
+            r.seats[back].name = c.name;
+            r.seats[back].avatar = c.avatar;
+            if (r.table) Object.assign(r.table.seats[back], { name: c.name, avatar: c.avatar });
             r.table?.setConnected(back, true);
             this.config.log?.('[room] rejoined', r.code, back, c.name);
           }
@@ -575,7 +580,15 @@ export class Hub {
         return;
       }
       case 'auto': {
-        if (seat === null) return;
+        if (seat === null) {
+          // 观战者没有座位，托管无从谈起：托管离开退化为真离开，避免「假离开」
+          // （客户端以为走了，服务端什么都没做，下一次 broadcastRoom 又把旧卡片推回来）
+          if (msg.park) {
+            this.leave(c, room);
+            c.send?.({ t: 'left' });
+          }
+          return;
+        }
         const on = !!msg.on;
         // 对局中的「托管离开」：座位保留归属、进入托管，人退回首页。
         // park 只在显式请求且对局进行中生效；等待阶段的离开仍走 leave（释放座位）。
