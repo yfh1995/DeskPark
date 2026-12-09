@@ -264,6 +264,143 @@ describe('对局中托管离开', () => {
     }
   });
 
+  it('观战者直接关页面（不发 leave）：spectators 计数减 1，其他人看到观战人数归零', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { b, code, room } = setupPlaying(hub);
+      const c = client(hub, 'token-park-spectator-02', '丙');
+      c.hello();
+      c.send({ t: 'join', code });
+      const spectatorId = c.playerId;
+      expect(room.spectators.has(spectatorId)).toBe(true);
+      expect(room.spectators.size).toBe(1);
+      expect(b.last('room')!.room.spectators).toBe(1);
+
+      // 直接关页面：只有 WebSocket close，没有 leave
+      c.onClose();
+
+      expect(room.spectators.size).toBe(0);
+      expect(room.spectators.has(spectatorId)).toBe(false);
+      // 房内玩家收到的快照同步减 1
+      expect(b.last('room')!.room.spectators).toBe(0);
+      // 牌局与座位不受影响
+      expect(room.status).toBe('playing');
+      expect(hub.rooms.has(code)).toBe(true);
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('观战者关页面后同一 token 重连再 join：仍然能观战，计数恢复', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { b, code, room } = setupPlaying(hub);
+      const c = client(hub, 'token-park-spectator-03', '丁');
+      c.hello();
+      c.send({ t: 'join', code });
+      const spectatorId = c.playerId;
+      c.onClose();
+      expect(room.spectators.size).toBe(0);
+
+      // 重新打开页面：新 WebSocket，同一 token，再显式 join
+      const back = client(hub, 'token-park-spectator-03', '丁');
+      back.hello();
+      back.send({ t: 'join', code });
+
+      expect(back.playerId).toBe(spectatorId);
+      expect(room.spectators.has(spectatorId)).toBe(true);
+      expect(room.spectators.size).toBe(1);
+      const seen = back.last('room')!;
+      expect(seen.you.seat).toBe(null);
+      expect(seen.room.spectators).toBe(1);
+      // 能看到当前牌局快照，且没有报错
+      const game = back.last('game')!;
+      expect(game.seat).toBe(null);
+      expect(game.view).toBeTruthy();
+      expect(back.last('error')).toBeUndefined();
+      // 其他玩家看到观战人数回到 1
+      expect(b.last('room')!.room.spectators).toBe(1);
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('观战者短暂断网（只重连、不刷新页面）也能恢复观战身份', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { code, room } = setupPlaying(hub);
+      const c = client(hub, 'token-park-spectator-04', '戊');
+      c.hello();
+      c.send({ t: 'join', code });
+      const spectatorId = c.playerId;
+      c.onClose();
+      expect(room.spectators.size).toBe(0);
+
+      // 重连只发 hello（前端不会重发已经发过的 join）：靠 roomCode 恢复观战
+      const back = client(hub, 'token-park-spectator-04', '戊');
+      back.hello();
+
+      expect(room.spectators.has(spectatorId)).toBe(true);
+      expect(room.spectators.size).toBe(1);
+      expect(back.last('room')!.you.seat).toBe(null);
+      expect(back.last('game')).toBeTruthy();
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('有座位的玩家断线：座位保留（kind=human、playerId 不变、connected=false）', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, b, code, room } = setupPlaying(hub);
+      const seatA = room.seatOf(a.playerId)!;
+      const playerId = room.seats[seatA].playerId!;
+      const c = client(hub, 'token-park-spectator-05', '己');
+      c.hello();
+      c.send({ t: 'join', code });
+
+      a.onClose();
+
+      const seat = room.seats[seatA];
+      expect(seat.kind).toBe('human');
+      expect(seat.playerId).toBe(playerId);
+      expect(seat.connected).toBe(false);
+      expect(seat.disconnectedAt).toBeTypeOf('number');
+      expect(room.seatOf(playerId)).toBe(seatA);
+      // 观战者不受影响，房间也还活着
+      expect(room.spectators.size).toBe(1);
+      expect(hub.rooms.has(code)).toBe(true);
+      expect(b.last('room')!.room.seats[seatA].connected).toBe(false);
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('只剩 ghost 的房间：最后一位观战者关页面后立即回收', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, b, code, room } = setupPlaying(hub);
+      const c = client(hub, 'token-park-spectator-06', '庚');
+      c.hello();
+      c.send({ t: 'join', code });
+      expect(room.spectators.size).toBe(1);
+
+      // 两名有座位的玩家都托管离开：还有观战者在线，房间先留着
+      a.send({ t: 'auto', on: true, park: true });
+      b.send({ t: 'auto', on: true, park: true });
+      expect(hub.rooms.has(code)).toBe(true);
+
+      // 观战者直接关页面 → 房间只剩托管 ghost，立即回收
+      c.onClose();
+
+      expect(hub.rooms.has(code)).toBe(false);
+      expect(hub.stats().rooms).toBe(0);
+      expect(room.table).toBeNull();
+    } finally {
+      hub.dispose();
+    }
+  });
+
   it('托管期间改名，回房后座位是新名字（N1）', () => {
     const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
     try {

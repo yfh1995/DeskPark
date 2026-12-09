@@ -332,6 +332,17 @@ export class Hub {
         room.seats[seat].connected = false;
         room.seats[seat].disconnectedAt = Date.now();
         room.table?.setConnected(seat, false);
+      } else if (room.spectators.delete(client.id)) {
+        // 观战者没有座位可保：直接关页面（不发 leave）也要退出观战名单，
+        // 否则 spectators 计数只增不减、memberIds 虚高、只剩 ghost 的房间永远回收不掉。
+        // client.roomCode 故意保留（与有座位的玩家一致）：短暂断网重连时 hello 会按它恢复观战身份。
+        if (this.dismissIfAbandoned(room)) {
+          // 房间随之被回收：roomCode 指向已不存在的房间，顺手清掉
+          if (client.roomCode === room.code) client.roomCode = null;
+        } else {
+          room.broadcastRoom();
+        }
+        return;
       }
       room.broadcastRoom();
     };
@@ -388,6 +399,10 @@ export class Hub {
         room.seats[seat].avatar = client.avatar;
         delete room.seats[seat].disconnectedAt;
         room.table?.setConnected(seat, true);
+      } else {
+        // 观战者断线时已从 spectators 移出（见 onClose）：重连按 roomCode 恢复观战身份，
+        // 与有座位玩家的「回到房间」一致，短暂断网不必等前端再 join。
+        room.spectators.add(client.id);
       }
       room.broadcastRoom();
       room.sendGame(client.id);
