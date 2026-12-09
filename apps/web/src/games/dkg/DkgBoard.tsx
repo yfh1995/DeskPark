@@ -72,6 +72,24 @@ function secLeft(deadline: number, now: number) {
   return Math.max(0, Math.ceil((deadline - now) / 1000));
 }
 
+/**
+ * 他人余时：与「出牌」按钮同款（.btn / .btn--felt-primary）的大号计时件，
+ * 位置由 .dkg-seat.is-* 决定，始终贴在出牌者朝牌桌中心的一侧；≤5 秒红黄闪烁。
+ * `anchor` 用于观众视角的 0 号座位（该座位不在 seatBlock 里渲染）。
+ */
+function SeatClock({ sec, anchor }: { sec: number; anchor?: boolean }) {
+  return (
+    <span
+      className={`btn btn--felt-primary dkg-clock ${anchor ? 'is-anchor' : ''} ${sec <= 5 ? 'is-urgent' : ''}`}
+      role="timer"
+      aria-live="off"
+      aria-label={`剩余 ${sec} 秒`}
+    >
+      {sec}s
+    </span>
+  );
+}
+
 function MeldRow({ melds, w }: { melds: DKG.DkgMeld[]; w: string }) {
   if (!melds.length) return null;
   return (
@@ -143,9 +161,13 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
 
   // 本人剩余秒数：搬到出牌按钮里（`出牌 · 12s`），≤5 秒按钮红黄闪烁
   const mySec = !spectator && me in ctl.deadlines ? secLeft(ctl.deadlines[me], now) : null;
-  // 出牌按钮在场时由它显示秒数，本人头像不再重复画计时环；
-  // 表态窗口（胡/碰/过）没有出牌按钮，仍保留头像倒计时。
+  // 观众视角没有自己的座位块（seatBlock 只渲染他人），0 号座位的余时单独补一个计时件
+  const anchorSec = spectator && me in ctl.deadlines ? secLeft(ctl.deadlines[me], now) : null;
+  // 出牌按钮在场时由它显示秒数，本人头像不重复画计时环；
+  // 表态窗口（胡/碰/过/报胡）没有出牌按钮，改用同一套大号计时件，不再回头像环。
   const myTimerOnButton = !!L && !v.window && v.phase === 'play' && L.discard.length > 0;
+  // 本人处于表态窗口等无出牌按钮的情形：大号计时件挂在 .dkg-me 内，与头像环互斥
+  const mySeatSec = !spectator && !myTimerOnButton && me in ctl.deadlines ? mySec : null;
 
   const drawnTile = v.drawn !== null ? (v.hand.find((t) => t.id === v.drawn) ?? null) : null;
   const handMain = drawnTile ? v.hand.filter((t) => t.id !== drawnTile.id) : v.hand;
@@ -239,14 +261,17 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
     const where = seatPos(s);
     const score = v.scores[s];
     const active = v.turn === s && !v.window && v.phase === 'play' && !p.won;
-    // 对手余时搬到「朝牌桌中心」的一侧，与出牌按钮同色；头像环不再重复画秒数
-    const cd = s !== me && ctl.deadlines[s] !== undefined ? secLeft(ctl.deadlines[s], now) : null;
+    // 对手余时（观众视角下所有座位都算「他人」）：大号计时件贴在朝牌桌中心的一侧
+    const cd =
+      (spectator || s !== me) && ctl.deadlines[s] !== undefined
+        ? secLeft(ctl.deadlines[s], now)
+        : null;
     return (
       <div className={`dkg-seat is-${where} ${p.won ? 'is-won' : ''}`}>
         <Seat
           player={ctl.players[s]}
           active={active || s in ctl.deadlines}
-          // 秒数已搬到朝中心一侧的 .dkg-seatcd：不传 deadline，Seat 内部就不画环/秒数
+          // 秒数由朝中心一侧的 .dkg-clock 显示：不传 deadline，Seat 内部就不画环/秒数
           total={ctl.turnTimeout}
           size={50}
           layout={where === 'top' ? 'row' : 'column'}
@@ -255,7 +280,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
         >
           {p.declared && <span className="dkg-badge is-bao">报</span>}
         </Seat>
-        {cd !== null && <span className={`dkg-seatcd ${cd <= 5 ? 'is-urgent' : ''}`}>{cd}s</span>}
+        {cd !== null && <SeatClock sec={cd} />}
         {p.won && (
           <span className="dkg-wonbadge">
             {winLabel(p.won)} · 第 {p.won.group} 胡 · {p.won.score.fanRaw} 番
@@ -475,7 +500,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
           <Seat
             player={ctl.players[me]}
             active={myActive}
-            deadline={myTimerOnButton ? undefined : ctl.deadlines[me]}
+            deadline={myTimerOnButton || mySeatSec !== null ? undefined : ctl.deadlines[me]}
             total={ctl.turnTimeout}
             size={48}
             layout="row"
@@ -484,6 +509,8 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
           >
             {mine.declared && <span className="dkg-badge is-bao">报</span>}
           </Seat>
+          {mySeatSec !== null && <SeatClock sec={mySeatSec} anchor />}
+          {anchorSec !== null && <SeatClock sec={anchorSec} anchor />}
         </div>
         <div className="dkg-actions">
           {windowBar()}
