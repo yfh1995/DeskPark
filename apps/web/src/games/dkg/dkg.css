@@ -109,6 +109,29 @@
   color: var(--felt-accent);
   animation: fade-in 0.25s;
 }
+/* 血战中途已胡：只亮胡的那张（自摸/点炮用小字区分），其余仍为盖背。
+   放在 .dkg-backs 之外，避开 .is-won .dkg-backs 的降饱和，并加金边点明「公开的那一张」。 */
+.dkg-wintile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 9.5px;
+  animation: fade-in 0.25s;
+}
+.dkg-wintile .mjtile {
+  box-shadow:
+    0 0 0 1px rgba(240, 213, 155, 0.9),
+    0 0 8px rgba(240, 213, 155, 0.45);
+}
+.dkg-wintile small {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #f0d59b, #c9a25b);
+  color: #3b2a10;
+  font-weight: 650;
+  white-space: nowrap;
+}
 .dkg-badge {
   position: absolute;
   left: -6px;

@@ -37,6 +37,19 @@ function winLabel(w: Pick<DKG.DkgWin, 'viaQing' | 'fromQing' | 'selfDrawn'>): st
   return w.viaQing ? '请胡' : w.fromQing ? '接请' : w.selfDrawn ? '自摸' : '胡牌';
 }
 
+/**
+ * 胡牌亮牌（血战中途只公开胡的那张）的小字标注：自摸用品类词，
+ * 点炮附放炮者姓名，保证两种情形一眼可辨。口径与 winLabel 一致。
+ */
+function winTileTag(
+  w: Pick<DKG.DkgWin, 'viaQing' | 'fromQing' | 'selfDrawn'>,
+  fromName: string | null,
+): string {
+  if (w.selfDrawn) return w.viaQing ? '请胡' : '自摸';
+  const base = w.viaQing ? '请胡' : w.fromQing ? '接请' : '胡';
+  return fromName ? `${base}·${fromName}` : base;
+}
+
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   const [w, setW] = useState(0);
@@ -261,6 +274,12 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
     const where = seatPos(s);
     const score = v.scores[s];
     const active = v.turn === s && !v.window && v.phase === 'play' && !p.won;
+    // 血战中途已胡：引擎只给 winTile（整手牌 hand 为 null），只亮这一张并标注来源；
+    // roundOver / matchOver 时 hand 已整手放开，交给上面的整手渲染，避免一牌两现。
+    const winTag =
+      p.won && v.phase !== 'roundOver' && v.phase !== 'matchOver'
+        ? winTileTag(p.won, p.won.from !== null ? ctl.players[p.won.from].name : null)
+        : null;
     // 对手余时（观众视角下所有座位都算「他人」）：大号计时件贴在朝牌桌中心的一侧
     const cd =
       (spectator || s !== me) && ctl.deadlines[s] !== undefined
@@ -299,6 +318,12 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
             <span className="dkg-qing" title="请胡亮牌">
               <MahjongTile tile={p.qingTile} w="calc(var(--rw) * 0.95)" />
               <small>请</small>
+            </span>
+          )}
+          {winTag && p.winTile && (
+            <span className="dkg-wintile" title="胡牌亮牌">
+              <MahjongTile tile={p.winTile} w="calc(var(--rw) * 0.95)" />
+              <small>{winTag}</small>
             </span>
           )}
         </div>
