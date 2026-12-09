@@ -14,9 +14,8 @@
  */
 
 import {
-  DAY_MS,
-  createInvites,
   createFileStore,
+  createStoredInvites,
   createUser,
   hashPassword,
   normalizeUsername,
@@ -256,16 +255,18 @@ async function main(): Promise<void> {
       const count = Number(args[1]);
       if (!Number.isInteger(count) || count <= 0) fail('用法：invite:new <count> [--days N]', 2);
       const daysIndex = args.indexOf('--days');
-      let expiresAt: number | undefined;
+      let days: number | undefined;
       if (daysIndex >= 0) {
-        const days = Number(args[daysIndex + 1]);
-        if (!Number.isFinite(days) || days <= 0) fail('--days 需要一个正数', 2);
-        expiresAt = now + days * DAY_MS;
+        const parsedDays = Number(args[daysIndex + 1]);
+        if (!Number.isFinite(parsedDays) || parsedDays <= 0) fail('--days 需要一个正数', 2);
+        days = parsedDays;
       }
-      const invites = createInvites(count, now, expiresAt === undefined ? {} : { expiresAt });
-      await store.withLock((tx) => {
-        for (const invite of invites) tx.upsertInvite(invite);
-      });
+      const invites = await createStoredInvites(
+        store,
+        count,
+        now,
+        days === undefined ? {} : { days },
+      );
       process.stdout.write(`已生成 ${invites.length} 个邀请码：\n`);
       for (const invite of invites) process.stdout.write(`  ${invite.code}\n`);
       return;

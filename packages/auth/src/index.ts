@@ -30,14 +30,19 @@ export type { AuthenticatedSession, CreateSessionOptions } from './session';
 export {
   consumeInvite,
   createInvites,
+  createStoredInvites,
   DEFAULT_REGISTRATION_MODE,
+  inviteExpiryFromDays,
+  inviteState,
   normalizeInviteCode,
   validateInviteCode,
 } from './invite';
 export type {
   ConsumeInviteResult,
   CreateInvitesOptions,
+  CreateStoredInvitesOptions,
   InviteFailure,
+  InviteState,
   RegistrationMode,
 } from './invite';
 export {

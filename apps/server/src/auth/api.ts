@@ -12,10 +12,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import {
   ABSOLUTE_TTL_MS,
+  INVITE_BATCH_MAX,
   NON_REMEMBER_TTL_MS,
   PASSWORD_MIN_LENGTH,
   changePassword,
+  createStoredInvites,
   hashPassword,
+  inviteState,
   normalizeUsername,
   openSession,
   recordLogin,
@@ -23,6 +26,8 @@ import {
   verifyPassword,
   validateUsername,
   type AuthStore,
+  type Invite,
+  type InviteState,
   type PasswordHash,
   type RegistrationMode,
   type Session,
@@ -311,6 +316,19 @@ export interface AuthApiContext {
   limiter: RateLimiter;
 }
 
+/** 邀请码有效天数上限（10 年），避免 `days` 溢出成非法时间。 */
+const MAX_INVITE_DAYS = 3650;
+
+/** 邀请码的管理视图：只暴露 owner 需要的字段，不含任何账号敏感信息。 */
+interface PublicInvite {
+  code: string;
+  createdAt: number;
+  expiresAt?: number;
+  usedBy?: string;
+  usedAt?: number;
+  state: InviteState;
+}
+
 function publicUser(user: User): {
   id: string;
   username: string;
@@ -390,6 +408,12 @@ export class AuthApi {
         return;
       case 'POST /api/auth/password':
         await this.password(req, res, identity, user);
+        return;
+      case 'GET /api/auth/invites':
+        this.listInviteRoute(res, identity);
+        return;
+      case 'POST /api/auth/invites':
+        await this.createInviteRoute(req, res, identity);
         return;
       default:
         sendJson(res, 404, errorBody('not_found', '接口不存在'));
@@ -547,6 +571,100 @@ export class AuthApi {
     }
     this.ctx.limiter.succeed(ip);
     sendJson(res, 200, { ok: true });
+  }
+
+  /* ------------------------------ 邀请码管理 ------------------------------- */
+
+  /** 仅 owner 可用的邀请码接口；返回 false 表示已经写好拒绝响应。 */
+  private requireOwner(res: ServerResponse, identity: Identity | null): identity is Identity {
+    if (identity === null) {
+      sendJson(res, 401, errorBody('unauthenticated', '请先登录'));
+      return false;
+    }
+    if (identity.role !== 'owner') {
+      sendJson(res, 403, errorBody('forbidden', '只有 owner 可以管理邀请码'));
+      return false;
+    }
+    return true;
+  }
+
+  private listInviteRoute(res: ServerResponse, identity: Identity | null): void {
+    if (!this.requireOwner(res, identity)) return;
+    const now = this.ctx.now();
+    const invites = [...this.ctx.store.listInvites()]
+      .sort((a, b) => b.createdAt - a.createdAt || a.code.localeCompare(b.code))
+      .map((invite) => this.publicInvite(invite, now));
+    sendJson(res, 200, { invites });
+  }
+
+  private async createInviteRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    identity: Identity | null,
+  ): Promise<void> {
+    if (!this.requireOwner(res, identity)) return;
+
+    const body = await readBody(req);
+    if (!body.ok) {
+      sendJson(res, body.status, errorBody(body.code, body.message));
+      return;
+    }
+    const fields: Record<string, string> | null =
+      body.text.trim().length === 0 ? {} : parseBody(headerValue(req, 'content-type'), body.text);
+    if (fields === null) {
+      sendJson(res, 400, errorBody('bad_request', '请求格式不正确'));
+      return;
+    }
+
+    let count = 1;
+    if (fields.count !== undefined && fields.count.trim() !== '') {
+      const parsed = Number(fields.count);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > INVITE_BATCH_MAX) {
+        sendJson(
+          res,
+          400,
+          errorBody('invalid_count', `单次生成数量需在 1–${INVITE_BATCH_MAX} 之间`),
+        );
+        return;
+      }
+      count = parsed;
+    }
+
+    let days: number | undefined;
+    if (fields.days !== undefined && fields.days.trim() !== '') {
+      const parsed = Number(fields.days);
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_INVITE_DAYS) {
+        sendJson(res, 400, errorBody('invalid_days', `有效天数需在 1–${MAX_INVITE_DAYS} 之间`));
+        return;
+      }
+      days = parsed;
+    }
+
+    const now = this.ctx.now();
+    const invites = await createStoredInvites(
+      this.ctx.store,
+      count,
+      now,
+      days === undefined ? {} : { days },
+    );
+    // 邀请码本身就是可复制的凭据，不写进日志
+    this.ctx.log('[auth] owner 生成邀请码', count, '个');
+    sendJson(res, 200, { invites: invites.map((invite) => this.publicInvite(invite, now)) });
+  }
+
+  private publicInvite(invite: Invite, now: number): PublicInvite {
+    const out: PublicInvite = {
+      code: invite.code,
+      createdAt: invite.createdAt,
+      state: inviteState(invite, now),
+    };
+    if (invite.expiresAt !== undefined) out.expiresAt = invite.expiresAt;
+    if (invite.usedBy !== undefined) {
+      // 优先给 owner 看用户名；账号已被删除时退回原始 id（比空着更有用）
+      out.usedBy = this.ctx.store.getUser(invite.usedBy)?.username ?? invite.usedBy;
+      if (invite.usedAt !== undefined) out.usedAt = invite.usedAt;
+    }
+    return out;
   }
 
   /* --------------------------------- 内部 --------------------------------- */

@@ -4,6 +4,7 @@ import { useOnline } from './lib/online';
 import { useRoute } from './lib/router';
 import { settings } from './lib/store';
 import { Home } from './screens/Home';
+import { Invites } from './screens/Invites';
 import { LocalGame } from './screens/LocalGame';
 import { OnlineRoom } from './screens/OnlineRoom';
 
@@ -47,6 +48,7 @@ export function App() {
       {route.name === 'home' && <Home />}
       {route.name === 'play' && <LocalGame key={route.gameId} gameId={route.gameId} />}
       {route.name === 'room' && <OnlineRoom key={route.code} code={route.code} />}
+      {route.name === 'invites' && <Invites />}
       {route.name === 'gallery' && Gallery && (
         <Suspense fallback={null}>
           <Gallery />
