@@ -491,7 +491,7 @@
     padding: 0 10px 4px;
   }
   .sc-info {
-    top: -52px;
+    top: calc(-1 * var(--top-offset));
     left: 50%;
   }
   .sc-wind {

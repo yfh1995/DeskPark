@@ -2,6 +2,14 @@
   position: fixed;
   inset: 0;
   overflow: hidden;
+  /* 顶栏高度与安全区统一走变量：矮屏断点只改 --top-h，
+     顶栏 / board 起点 / 内框线 / 横幅会自动跟随，不会各自写死 52px 而错位。 */
+  --top-h: 52px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --top-offset: calc(var(--top-h) + var(--safe-top));
   color: var(--felt-ink);
   background: radial-gradient(
     120% 90% at 50% 38%,
@@ -23,10 +31,11 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.6 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 .table::after {
-  /* 牌桌内框线 */
+  /* 牌桌内框线：四周都让开安全区（横屏刘海在左右两侧） */
   content: '';
   position: absolute;
-  inset: max(52px, calc(env(safe-area-inset-top) + 48px)) 10px 10px;
+  inset: var(--top-offset) max(10px, var(--safe-right)) max(10px, var(--safe-bottom))
+    max(10px, var(--safe-left));
   border-radius: 28px;
   border: 1px solid var(--felt-line);
   pointer-events: none;
@@ -38,9 +47,8 @@
   top: 0;
   left: 0;
   right: 0;
-  height: calc(52px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0
-    max(8px, env(safe-area-inset-left));
+  height: var(--top-offset);
+  padding: var(--safe-top) max(8px, var(--safe-right)) 0 max(8px, var(--safe-left));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -80,17 +88,17 @@
 
 .board {
   position: absolute;
-  top: calc(52px + env(safe-area-inset-top));
-  left: env(safe-area-inset-left);
-  right: env(safe-area-inset-right);
-  bottom: env(safe-area-inset-bottom);
+  top: var(--top-offset);
+  left: var(--safe-left);
+  right: var(--safe-right);
+  bottom: var(--safe-bottom);
 }
 
 .auto-banner,
 .net-banner {
   position: absolute;
   z-index: 70;
-  top: calc(58px + env(safe-area-inset-top));
+  top: calc(var(--top-offset) + 6px);
   left: 50%;
   translate: -50% 0;
   display: flex;
@@ -121,7 +129,7 @@
 
 .emote-picker {
   position: absolute;
-  top: calc(52px + env(safe-area-inset-top));
+  top: var(--top-offset);
   right: 12px;
   display: flex;
   gap: 4px;
@@ -437,15 +445,27 @@
   .top-info {
     position: absolute;
     z-index: 61;
-    top: -52px;
+    top: calc(-1 * var(--top-offset));
     left: 50%;
     translate: -50% 0;
-    height: 52px;
+    height: var(--top-offset);
     align-items: center;
     flex-wrap: nowrap;
   }
   .top-info .chip {
     height: 24px;
     font-size: 11.5px;
+  }
+}
+
+/* 横屏手机：压缩顶栏，把竖向空间让给牌桌（边框 / board / 横幅都跟着 --top-h 走） */
+@media (orientation: landscape) and (max-height: 500px) {
+  .table {
+    --top-h: 44px;
+  }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .table {
+    --top-h: 40px;
   }
 }

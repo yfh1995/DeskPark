@@ -8,6 +8,7 @@ import { Avatar, Seat } from '../../components/Seat';
 import { Button, Sheet, toast } from '../../components/ui';
 import type { GameController } from '../../lib/controller';
 import { signed } from '../../lib/format';
+import { useViewport } from '../../lib/media';
 import { playSound } from '../../lib/sound';
 import { useTurnCue } from '../shared/trick';
 import './dkg.css';
@@ -193,12 +194,15 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   const qingSel = sel.length === 1 ? (v.hand.find((t) => t.id === sel[0]) ?? null) : null;
   const qingReady = !!qingSel && qingKinds.includes(mj.kindOf(qingSel));
 
-  // 手牌宽度：按可用宽度与张数收敛
+  // 手牌宽度：按可用宽度与张数收敛。高度取视口快照（旋转 / 地址栏收放会变），
+  // 这样「宽度不变、高度变小」时牌宽会跟着重算，不会把牌桌撑出手牌行。
+  const { h: viewportH } = useViewport();
   const meldTiles = mine.melds.reduce((a, m) => a + m.tiles.length, 0);
   const units =
     v.hand.length + (drawnTile ? 0.6 : 0) + meldTiles * 0.78 + mine.melds.length * 0.3 + 0.8;
-  const maxByHeight = typeof window !== 'undefined' ? Math.min(64, window.innerHeight * 0.1) : 56;
-  const tw = Math.max(22, Math.min(maxByHeight, (width - 24) / Math.max(units, 8)));
+  const maxByHeight = Math.min(64, viewportH * 0.1);
+  const twFloor = viewportH <= 380 ? 20 : 22;
+  const tw = Math.max(twFloor, Math.min(maxByHeight, (width - 24) / Math.max(units, 8)));
 
   // 大字提示：碰 / 杠 / 胡 / 抢杠 / 请胡
   const seen = useRef(v.events.at(-1)?.seq ?? 0);
