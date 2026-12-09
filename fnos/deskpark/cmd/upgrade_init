@@ -1,0 +1,8 @@
+#!/bin/bash
+# 升级初始化（解压前执行）：只打日志，不做硬校验、不以非 0 退出。
+echo "=== 闲亭 DeskPark 升级初始化 ==="
+echo "时间: $(date)"
+echo "TRIM_APPDEST: ${TRIM_APPDEST}"
+echo "TRIM_PKGVAR : ${TRIM_PKGVAR}"
+echo "=== 升级初始化完成（数据目录与账号库将原样保留）==="
+exit 0

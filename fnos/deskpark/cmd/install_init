@@ -1,0 +1,11 @@
+#!/bin/bash
+# 安装初始化（解压前执行）：此时 target/ 还是空的，只允许打日志，
+# 任何硬校验或非 0 退出都会让安装直接失败。
+echo "=== 闲亭 DeskPark 安装初始化 ==="
+echo "时间: $(date)"
+echo "TRIM_APPDEST: ${TRIM_APPDEST}"
+echo "TRIM_PKGVAR : ${TRIM_PKGVAR}"
+echo "TRIM_PKGETC : ${TRIM_PKGETC}"
+echo "TRIM_TEMP_LOGFILE: ${TRIM_TEMP_LOGFILE}"
+echo "=== 安装初始化完成 ==="
+exit 0

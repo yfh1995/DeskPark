@@ -1,0 +1,29 @@
+#!/bin/bash
+# 卸载回调：停掉残留进程，默认保留 $TRIM_PKGVAR（账号库 auth.json 与对局数据）。
+# 需要彻底清除时由管理员手动删除该目录——包内不自动删除用户数据。
+
+APP_NAME="deskpark"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+log_msg() {
+    echo "$1"
+}
+
+log_msg "=== 闲亭 DeskPark 卸载回调开始（$(date '+%Y-%m-%d %H:%M:%S')）==="
+
+# 停掉仍在运行的实例（bin 目录随后会被删除，pidfile 也可能残留）
+if [ -x "${CMD_DIR}/main" ]; then
+    "${CMD_DIR}/main" stop
+    log_msg "已调用 main stop（退出码 $?）"
+fi
+
+if [ -d "${DATA_DIR}" ]; then
+    log_msg "账号与对局数据已保留：${DATA_DIR}"
+    log_msg "如需彻底清除，请手动执行：rm -rf '${DATA_DIR}'"
+else
+    log_msg "未发现数据目录 ${DATA_DIR}，无需保留"
+fi
+
+log_msg "=== 闲亭 DeskPark 卸载回调完成 ==="
+exit 0

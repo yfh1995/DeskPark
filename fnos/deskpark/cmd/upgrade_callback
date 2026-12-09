@@ -1,0 +1,102 @@
+#!/bin/bash
+# 升级回调（解压后执行）：只在配置缺失时补写，绝不覆盖已有端口与管理员凭据，
+# 也不碰 $TRIM_PKGVAR/auth.json（账号库）与对局数据。
+
+APP_NAME="deskpark"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+CONFIG_ENV="${ETC_DIR}/config.env"
+BOOTSTRAP="${DATA_DIR}/.admin_bootstrap"
+DEFAULT_PORT=8787
+
+log_msg() {
+    echo "$1"
+}
+
+fail() {
+    echo "升级失败：$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        echo "闲亭 DeskPark 升级失败：$1" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+    fi
+    exit 1
+}
+
+sh_quote() {
+    local v="$1"
+    v="${v//\'/\'\\\'\'}"
+    printf "'%s'" "${v}"
+}
+
+is_port() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1024 ] && [ "$1" -le 65535 ] || return 1
+    return 0
+}
+
+log_msg "=== 闲亭 DeskPark 升级回调开始（$(date '+%Y-%m-%d %H:%M:%S')）==="
+
+[ -f "${APP_DIR}/server/dist/main.js" ] || fail "安装包缺少服务端产物 server/dist/main.js"
+[ -f "${APP_DIR}/web/dist/index.html" ] || fail "安装包缺少前端产物 web/dist/index.html"
+
+mkdir -p "${DATA_DIR}" "${ETC_DIR}" || fail "无法创建数据目录"
+
+# ---- 端口配置：已存在就不动 ----
+if [ -r "${CONFIG_ENV}" ]; then
+    log_msg "已存在 ${CONFIG_ENV}，保留原端口设置"
+else
+    PORT="${wizard_port:-}"
+    if ! is_port "${PORT}"; then
+        PORT="${TRIM_SERVICE_PORT}"
+    fi
+    if ! is_port "${PORT}"; then
+        PORT="${DEFAULT_PORT}"
+    fi
+    log_msg "补写 ${CONFIG_ENV}（端口 ${PORT}）"
+    cat > "${CONFIG_ENV}" <<EOF
+# 闲亭 DeskPark 运行配置（由 upgrade_callback 补写；PORT 可手工修改）
+PORT=${PORT}
+HOST=0.0.0.0
+NODE_ENV=production
+AUTH_MODE=on
+AUTH_REGISTRATION_MODE=invite
+AUTH_DATA_DIR=${DATA_DIR}
+STATIC_DIR=${APP_DIR}/web/dist
+TURN_TIMEOUT_MS=30000
+EOF
+    chmod 0644 "${CONFIG_ENV}" 2>/dev/null
+fi
+
+# ---- 初始管理员凭据：已存在就不动，绝不覆盖 ----
+if [ -r "${BOOTSTRAP}" ]; then
+    log_msg "已存在 ${BOOTSTRAP}，保留原初始管理员凭据"
+else
+    ADMIN_USER="${wizard_admin_username:-}"
+    ADMIN_PASS="${wizard_admin_password:-}"
+    if [ -n "${ADMIN_USER}" ] && [ -n "${ADMIN_PASS}" ]; then
+        umask 077
+        {
+            echo "# 初始管理员引导凭据：仅用于账号库中尚无 owner 时创建第一个账号"
+            echo "ADMIN_USERNAME=$(sh_quote "${ADMIN_USER}")"
+            echo "ADMIN_PASSWORD=$(sh_quote "${ADMIN_PASS}")"
+        } > "${BOOTSTRAP}"
+        chmod 0600 "${BOOTSTRAP}" 2>/dev/null
+        log_msg "补写 ${BOOTSTRAP}"
+    else
+        log_msg "向导未提供管理员凭据，且无历史文件，跳过（账号库已有 owner 时属正常）"
+    fi
+fi
+
+if [ -r "${DATA_DIR}/auth.json" ]; then
+    log_msg "账号库已存在并原样保留：${DATA_DIR}/auth.json"
+fi
+
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME}" ] && [ -n "${TRIM_GROUPNAME}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${DATA_DIR}" "${ETC_DIR}" 2>/dev/null || true
+    log_msg "已修正属主：${TRIM_USERNAME}:${TRIM_GROUPNAME}"
+fi
+
+log_msg "=== 闲亭 DeskPark 升级回调完成 ==="
+exit 0

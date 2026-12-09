@@ -1,0 +1,106 @@
+#!/bin/bash
+# 安装回调（解压后执行）：校验产物完整性，落盘端口配置与初始管理员凭据。
+#
+# 为什么都写文件：wizard_* 变量只存在于 install/upgrade 阶段，cmd/main 启动时读不到，
+# 所以端口写 $TRIM_PKGETC/config.env、初始管理员写 $TRIM_PKGVAR/.admin_bootstrap（0600），
+# main 再从文件读取。ADMIN_* 只用于「库里还没有 owner 时一次性建号」，重复启动是幂等的。
+
+APP_NAME="deskpark"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+CONFIG_ENV="${ETC_DIR}/config.env"
+BOOTSTRAP="${DATA_DIR}/.admin_bootstrap"
+DEFAULT_PORT=8787
+
+log_msg() {
+    echo "$1"
+}
+
+# 失败信息同时写进 $TRIM_TEMP_LOGFILE，fnOS 会展示给用户
+fail() {
+    echo "安装失败：$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        {
+            echo ""
+            echo "闲亭 DeskPark 安装失败：$1"
+            echo "--- 诊断 ---"
+            ls -l "${APP_DIR}/server/dist" 2>&1
+            ls -l "${APP_DIR}/web/dist" 2>&1
+        } >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+    fi
+    exit 1
+}
+
+# 把值安全写进可被 bash source 的文件：单引号转义
+sh_quote() {
+    local v="$1"
+    v="${v//\'/\'\\\'\'}"
+    printf "'%s'" "${v}"
+}
+
+is_port() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1024 ] && [ "$1" -le 65535 ] || return 1
+    return 0
+}
+
+log_msg "=== 闲亭 DeskPark 安装回调开始（$(date '+%Y-%m-%d %H:%M:%S')）==="
+log_msg "TRIM_APPDEST: ${APP_DIR}"
+
+# ---- 1. 硬校验产物（缺产物就是坏包，必须失败）----
+[ -f "${APP_DIR}/server/dist/main.js" ] || fail "安装包缺少服务端产物 server/dist/main.js"
+[ -f "${APP_DIR}/web/dist/index.html" ] || fail "安装包缺少前端产物 web/dist/index.html"
+[ -f "${APP_DIR}/server/dist/auth-cli.js" ] && log_msg "服务端产物齐全：main.js / auth-cli.js / web/dist"
+
+# ---- 2. 目录 ----
+mkdir -p "${DATA_DIR}" "${ETC_DIR}" || fail "无法创建数据目录 ${DATA_DIR} / ${ETC_DIR}"
+
+# ---- 3. 端口 ----
+PORT="${wizard_port:-}"
+if ! is_port "${PORT}"; then
+    log_msg "向导端口「${PORT}」无效或未提供，使用默认 ${DEFAULT_PORT}"
+    PORT="${DEFAULT_PORT}"
+fi
+log_msg "服务端口: ${PORT}"
+
+cat > "${CONFIG_ENV}" <<EOF
+# 闲亭 DeskPark 运行配置（由 install_callback 生成；PORT 可手工修改）
+PORT=${PORT}
+HOST=0.0.0.0
+NODE_ENV=production
+AUTH_MODE=on
+AUTH_REGISTRATION_MODE=invite
+AUTH_DATA_DIR=${DATA_DIR}
+STATIC_DIR=${APP_DIR}/web/dist
+TURN_TIMEOUT_MS=30000
+EOF
+chmod 0644 "${CONFIG_ENV}" 2>/dev/null
+log_msg "已写入 ${CONFIG_ENV}"
+
+# ---- 4. 初始管理员凭据（0600，main 在库里没有 owner 时用于一次性建号）----
+ADMIN_USER="${wizard_admin_username:-}"
+ADMIN_PASS="${wizard_admin_password:-}"
+if [ -n "${ADMIN_USER}" ] && [ -n "${ADMIN_PASS}" ]; then
+    umask 077
+    {
+        echo "# 初始管理员引导凭据：仅用于账号库中尚无 owner 时创建第一个账号"
+        echo "ADMIN_USERNAME=$(sh_quote "${ADMIN_USER}")"
+        echo "ADMIN_PASSWORD=$(sh_quote "${ADMIN_PASS}")"
+    } > "${BOOTSTRAP}"
+    chmod 0600 "${BOOTSTRAP}" 2>/dev/null
+    log_msg "已写入 ${BOOTSTRAP}（0600），用户名：${ADMIN_USER}"
+else
+    log_msg "向导未提供管理员用户名/密码，跳过凭据落盘（账号库已有 owner 时属正常）"
+fi
+
+# ---- 5. 属主 ----
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME}" ] && [ -n "${TRIM_GROUPNAME}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${DATA_DIR}" "${ETC_DIR}" 2>/dev/null || true
+    log_msg "已修正属主：${TRIM_USERNAME}:${TRIM_GROUPNAME}"
+fi
+
+log_msg "=== 闲亭 DeskPark 安装回调完成 ==="
+exit 0

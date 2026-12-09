@@ -1,0 +1,88 @@
+#!/bin/bash
+# 应用设置回调（改端口）：只有向导确实给了合法新端口才改写 config.env 并重启，
+# 否则保留原端口——fnOS 在未修改时会传回字面量 "${wizard_port}"，不能当成端口写进去。
+
+APP_NAME="deskpark"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+CONFIG_ENV="${ETC_DIR}/config.env"
+DEFAULT_PORT=8787
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+log_msg() {
+    echo "$1"
+}
+
+fail() {
+    echo "保存设置失败：$1" >&2
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        echo "闲亭 DeskPark 保存设置失败：$1" >> "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+    fi
+    exit 1
+}
+
+is_port() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$1" -ge 1024 ] && [ "$1" -le 65535 ] || return 1
+    return 0
+}
+
+log_msg "=== 闲亭 DeskPark 设置回调开始（$(date '+%Y-%m-%d %H:%M:%S')）==="
+
+mkdir -p "${DATA_DIR}" "${ETC_DIR}" || fail "无法创建 ${DATA_DIR} / ${ETC_DIR}"
+
+# 旧端口
+OLD_PORT=""
+if [ -r "${CONFIG_ENV}" ]; then
+    OLD_PORT=$(sed -n 's/^PORT=//p' "${CONFIG_ENV}" | head -n 1 | tr -d '[:space:]')
+fi
+
+NEW_PORT="${wizard_port:-}"
+if is_port "${NEW_PORT}"; then
+    PORT="${NEW_PORT}"
+    log_msg "向导端口：${PORT}"
+else
+    log_msg "向导端口「${NEW_PORT}」无效（未修改或占位符），保留原设置"
+    if is_port "${OLD_PORT}"; then
+        PORT="${OLD_PORT}"
+    else
+        PORT="${DEFAULT_PORT}"
+    fi
+fi
+
+cat > "${CONFIG_ENV}" <<EOF
+# 闲亭 DeskPark 运行配置（由 config_callback 生成；PORT 可手工修改）
+PORT=${PORT}
+HOST=0.0.0.0
+NODE_ENV=production
+AUTH_MODE=on
+AUTH_REGISTRATION_MODE=invite
+AUTH_DATA_DIR=${DATA_DIR}
+STATIC_DIR=${APP_DIR}/web/dist
+TURN_TIMEOUT_MS=30000
+EOF
+chmod 0644 "${CONFIG_ENV}" 2>/dev/null
+
+# 不动账号库与初始管理员凭据
+if [ -r "${DATA_DIR}/auth.json" ]; then
+    log_msg "账号库原样保留：${DATA_DIR}/auth.json"
+fi
+
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME}" ] && [ -n "${TRIM_GROUPNAME}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${DATA_DIR}" "${ETC_DIR}" 2>/dev/null || true
+fi
+
+if [ "${PORT}" != "${OLD_PORT}" ]; then
+    log_msg "端口变更：${OLD_PORT:-<未设置>} -> ${PORT}，重启服务"
+    if [ -x "${CMD_DIR}/main" ]; then
+        "${CMD_DIR}/main" restart || fail "服务未能在新端口 ${PORT} 上启动，请检查端口占用后重试"
+    fi
+else
+    log_msg "端口未变更（${PORT}），无需重启"
+fi
+
+log_msg "=== 闲亭 DeskPark 设置回调完成 ==="
+exit 0
