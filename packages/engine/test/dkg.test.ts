@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { Rng, dkg as dk, dkgGame as def, mj, simulate } from '../src';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Rng, Table, dkg as dk, dkgGame as def, mj, simulate } from '../src';
 
 function setup(players: number, seed = 7, options = def.defaultOptions) {
   return def.setup({
@@ -969,5 +969,168 @@ describe('dkg 自摸付家人数（5a）与查叫番型项（6）', () => {
     expect(t.kind).toBe(kind('1s'));
     expect(t.fan).toBe(2);
     expect(t.items).toEqual([{ id: 'qingyise', fan: 2 }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 断卡钩修复（3）：血战未结束时的揭示范围 + 准备阶段的人工门
+
+describe('dkg 胡牌揭示范围', () => {
+  const filler = '147s258p369p1p';
+
+  it('血战中途已胡者：整手牌不公开，其余座位也不公开', () => {
+    const win = fakeWin(1);
+    const s = craft([filler, dkgPlayer('123s456s789s1p', { won: win }), filler, filler]);
+    expect(s.phase).toBe('play'); // 一人胡牌，phase 仍是 play
+    const other = def.view(s, 0);
+    expect(other.players.map((p) => p.hand)).toEqual([null, null, null, null]);
+    const own = def.view(s, 1);
+    expect(own.players[1].hand).toBeNull();
+    const spectator = def.view(s, null);
+    expect(spectator.players.every((p) => p.hand === null)).toBe(true);
+  });
+
+  it('winTile 等于该玩家胡的那张：自摸牌与放炮牌都只公开这一张', () => {
+    const zimo = fakeWin(1);
+    const s1 = craft([filler, dkgPlayer('123s456s789s1p', { won: zimo }), filler, filler]);
+    const v1 = def.view(s1, 0);
+    expect(v1.players[1].winTile!.id).toBe(zimo.tile.id);
+    expect(v1.players[0].winTile).toBeNull();
+    expect(v1.players[2].winTile).toBeNull();
+    expect(v1.players[3].winTile).toBeNull();
+
+    const s2 = craft(['123s456s789s1p', '123s456s789s2p', filler, filler]);
+    const pao = new Pool().tiles('2p')[0];
+    dk._ronWins(s2, [1], 0, pao, { robbing: false, afterKong: false });
+    const v2 = def.view(s2, 2);
+    expect(v2.players[1].won!.selfDrawn).toBe(false);
+    expect(v2.players[1].winTile!.id).toBe(pao.id);
+    expect(mj.kindOf(v2.players[1].winTile!)).toBe(kind('2p'));
+    expect(v2.players[1].hand).toBeNull();
+  });
+
+  it('本盘结束后（roundOver）所有座位的手牌都公开', () => {
+    const s = craft([filler, dkgPlayer('123s456s789s1p', { won: fakeWin(1) }), filler, filler]);
+    dk._endRound(s, 'wall');
+    expect(s.phase).toBe('roundOver');
+    const v = def.view(s, 0);
+    for (const p of v.players) {
+      expect(p.hand).not.toBeNull();
+      expect(p.hand!.length).toBeGreaterThan(0);
+    }
+    expect(v.players[1].winTile).not.toBeNull();
+  });
+});
+
+describe('dkg 准备阶段人工门', () => {
+  const filler = '147s258p369p1p';
+  const opts = { ...def.defaultOptions, rounds: 8 };
+
+  /** 「本盘已结束、全员未准备」的状态 */
+  function roundOverState(): dk.DkgState {
+    const s = craft([filler, filler, filler, filler], { rounds: 8 });
+    dk._endRound(s, 'wall');
+    expect(s.phase).toBe('roundOver');
+    return s;
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('roundOver：真人仍在 activeSeats 内，但不排超时定时器，60s 后仍未准备', () => {
+    const table = new Table(
+      def,
+      [
+        { name: '我', isBot: false, connected: true },
+        { name: 'B1', isBot: true },
+        { name: 'B2', isBot: true },
+        { name: 'B3', isBot: true },
+      ],
+      opts,
+      { initialState: roundOverState(), humanTimeoutMs: 30_000 },
+    );
+    try {
+      table.start();
+      // 人工门不改变 activeSeats：真人必须留在放行门里才能自己点「准备」
+      expect(def.activeSeats(table.state)).toContain(0);
+      expect(table.deadlines).not.toHaveProperty('0');
+      expect(table.deadlines[0]).toBeUndefined();
+
+      vi.advanceTimersByTime(30_000);
+      vi.advanceTimersByTime(30_000);
+      expect(table.state.phase).toBe('roundOver');
+      expect(table.state.ready[0]).toBe(false);
+      // 机器人照常自动准备
+      expect(table.state.ready.slice(1)).toEqual([true, true, true]);
+
+      // 真人自己点准备，才会开下一盘
+      expect(table.act(0, { type: 'ready' })).toBeNull();
+      expect(table.state.round).toBe(2);
+      expect(table.state.players[table.state.dealer].hand).toHaveLength(11);
+      expect(table.state.wall.length).toBeGreaterThan(0);
+      // 发牌后可能先进报胡窗口：各座位过掉即进入 play
+      for (let guard = 0; table.state.phase === 'bao' && guard < 10; guard++) {
+        const seat = def.activeSeats(table.state)[0];
+        if (seat === undefined) break;
+        expect(table.act(seat, { type: 'bao', declare: false })).toBeNull();
+      }
+      expect(table.state.phase).toBe('play');
+    } finally {
+      table.dispose();
+    }
+  });
+
+  it('跨阶段残留：上一阶段的超时定时器在进入 roundOver 时被清掉', () => {
+    const play = craft([filler, filler, filler, filler], { rounds: 8 });
+    const table = new Table(
+      def,
+      [
+        { name: '我', isBot: false, connected: true },
+        { name: 'B1', isBot: true },
+        { name: 'B2', isBot: true },
+        { name: 'B3', isBot: true },
+      ],
+      opts,
+      { initialState: play, humanTimeoutMs: 30_000 },
+    );
+    try {
+      table.start();
+      expect(table.state.phase).toBe('play');
+      expect(table.deadlines[0]).toBeGreaterThan(0); // 自己的回合有倒计时
+
+      // 别的座位让本盘结束：换成结算后的局面并重新调度
+      table.state = roundOverState();
+      table.start();
+      expect(table.deadlines[0]).toBeUndefined();
+
+      vi.advanceTimersByTime(60_000);
+      expect(table.state.ready[0]).toBe(false);
+      expect(table.state.phase).toBe('roundOver');
+    } finally {
+      table.dispose();
+    }
+  });
+
+  it('托管 / 掉线 / 电脑座位仍自动准备', () => {
+    const table = new Table(
+      def,
+      [
+        { name: '我', isBot: false, connected: true },
+        { name: '托管', isBot: false, auto: true, connected: true },
+        { name: '掉线', isBot: false, connected: false },
+        { name: '电脑', isBot: true },
+      ],
+      opts,
+      { initialState: roundOverState(), humanTimeoutMs: 30_000 },
+    );
+    try {
+      table.start();
+      expect(table.deadlines).not.toHaveProperty('0');
+      vi.advanceTimersByTime(5_000);
+      expect(table.state.ready).toEqual([false, true, true, true]);
+      expect(table.state.phase).toBe('roundOver');
+    } finally {
+      table.dispose();
+    }
   });
 });
