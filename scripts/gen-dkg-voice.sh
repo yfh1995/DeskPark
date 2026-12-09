@@ -3,6 +3,8 @@
 #
 # 词表：9 个动词 + 18 个牌名（条/筒各 1–9），共 27 条。播放时按「动词 + 牌名」
 # 两条拼接（见 apps/web/src/games/dkg/speech.ts），不做 9×18 全组合，体积可控。
+# 出牌只念牌名（不念「出牌」），因此没有单独的「出牌」词条。
+# 一条按牌桌口语录作「幺鸡」。
 #
 # 音源：百度翻译 gettts（zh，单一女声，spd=4），逐条拉取后本地后处理：
 #   去首尾静音 → 轻微提速 → loudnorm 归一 → 60ms 淡入/淡出 → 尾部留 60ms 余量
@@ -17,7 +19,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$OUT"
 
-# 词条 → 文件名（「出牌」不在拍板的 9 个动词里，只用于 speech=all 档，默认不播）
+# 词条 → 文件名
 WORDS=(
   "碰:peng"
   "暗杠:angang"
@@ -28,8 +30,7 @@ WORDS=(
   "抢杠:qianggang"
   "请胡:qinghu"
   "报胡:baohu"
-  "出牌:chupai"
-  "一条:tiao1" "二条:tiao2" "三条:tiao3" "四条:tiao4" "五条:tiao5"
+  "幺鸡:tiao1" "二条:tiao2" "三条:tiao3" "四条:tiao4" "五条:tiao5"
   "六条:tiao6" "七条:tiao7" "八条:tiao8" "九条:tiao9"
   "一筒:tong1" "二筒:tong2" "三筒:tong3" "四筒:tong4" "五筒:tong5"
   "六筒:tong6" "七筒:tong7" "八筒:tong8" "九筒:tong9"

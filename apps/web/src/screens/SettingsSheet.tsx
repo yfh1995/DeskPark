@@ -335,7 +335,7 @@ export function SettingsSheet({
       <Field label="音效">
         <Switch checked={s.sound} onChange={(v) => settings.set({ sound: v })} />
       </Field>
-      <Field label="语音播报" hint="碰 / 杠 / 胡 时报出牌名">
+      <Field label="语音播报" hint="念出碰杠胡与出牌的牌名">
         <Segmented
           value={s.speech}
           onChange={(v) => {

@@ -42,16 +42,25 @@ const CLIP_TIMEOUT_MS = 3000;
 const KONG_CLIP: Record<DKG.KongType, string> = { an: 'angang', zhi: 'zhigang', ba: 'bugang' };
 const KONG_TEXT: Record<DKG.KongType, string> = { an: '暗杠', zhi: '直杠', ba: '补杠' };
 
-/** 牌名：断卡钩只有条、筒两门，其余花色没有录音（返回 null） */
+/**
+ * 牌名：断卡钩只有条、筒两门，其余花色没有录音（返回 null）。
+ * 一条按牌桌口语读作「幺鸡」——音频包与 Web Speech 用同一份台词，两条路一致。
+ */
 function tileSeg(kind: number): SpeechSeg | null {
   const suit = mj.kindSuit(kind);
   const stem = suit === 'tiao' ? 'tiao' : suit === 'tong' ? 'tong' : null;
   if (!stem) return null;
-  return { clip: `${stem}${mj.kindRank(kind)}`, text: mj.kindName(kind) };
+  const rank = mj.kindRank(kind);
+  if (suit === 'tiao' && rank === 1) return { clip: 'tiao1', text: '幺鸡' };
+  return { clip: `${stem}${rank}`, text: mj.kindName(kind) };
 }
 
-function build(verb: SpeechSeg, tile: SpeechSeg | null, priority: SpeechPriority): DkgSpeech {
-  const segs = tile ? [verb, tile] : [verb];
+function build(
+  verb: SpeechSeg | null,
+  tile: SpeechSeg | null,
+  priority: SpeechPriority,
+): DkgSpeech {
+  const segs = verb ? (tile ? [verb, tile] : [verb]) : tile ? [tile] : [];
   return { segs, text: segs.map((s) => s.text).join(''), priority };
 }
 
@@ -81,9 +90,11 @@ export function dkgSpeech(v: DKG.DkgView, e: DKG.DkgEvent): DkgSpeech | null {
       return build({ clip: 'qinghu', text: '请胡' }, null, 'high');
     case 'bao':
       return e.declare ? build({ clip: 'baohu', text: '报胡' }, null, 'mid') : null;
-    case 'discard':
-      // 出牌只在 speech === 'all' 档播（默认关），见 speechModeAllows
-      return build({ clip: 'chupai', text: '出牌' }, tileSeg(e.kind), 'low');
+    case 'discard': {
+      // 出牌只念牌名（口语上「出牌」是废话）；牌种映射不到就整条不播
+      const tile = tileSeg(e.kind);
+      return tile ? build(null, tile, 'low') : null;
+    }
     default:
       return null;
   }

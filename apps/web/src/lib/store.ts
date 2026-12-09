@@ -53,7 +53,7 @@ export const settings = createStore<Settings>('park.settings', {
   theme: 'system',
   cardCounter: true,
   figures: false,
-  speech: 'key',
+  speech: 'all',
   speechRate: 1.15,
   speechVolume: 'mid',
 });
