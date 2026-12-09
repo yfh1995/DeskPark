@@ -83,14 +83,22 @@ export type ClientMessage =
   | { t: 'configure'; options?: Record<string, unknown>; seats?: number }
   | { t: 'start' }
   | { t: 'act'; action: unknown }
-  | { t: 'auto'; on: boolean }
+  | { t: 'auto'; on: boolean; park?: boolean }
   | { t: 'emote'; emote: string }
   | { t: 'chat'; text: string }
   | { t: 'ping' };
 
 export type ServerMessage =
   | { t: 'welcome'; playerId: string; name: string }
-  | { t: 'room'; room: RoomSnapshot; you: { seat: number | null; isHost: boolean } }
+  | {
+      t: 'room';
+      room: RoomSnapshot;
+      /**
+       * lastOnline：你是房间里最后一位在线玩家。离开即会解散房间，客户端据此提示。
+       * 旧服务端不下发该字段，客户端回退为不提示（可选，保证版本兼容）。
+       */
+      you: { seat: number | null; isHost: boolean; lastOnline?: boolean };
+    }
   | {
       t: 'game';
       matchNo: number;
@@ -106,7 +114,8 @@ export type ServerMessage =
       /** 最近一次动作的座位与类型（不含具体内容，避免泄露隐藏信息） */
       last: { seat: number; type: string } | null;
     }
-  | { t: 'left' }
+  /** roomDismissed：房间已因全员托管/空闲被服务端回收（可选字段） */
+  | { t: 'left'; roomDismissed?: boolean }
   | { t: 'error'; message: string; code?: string }
   | { t: 'emote'; seat: number; emote: string; name: string }
   | { t: 'chat'; code: string; message: ChatMessage }

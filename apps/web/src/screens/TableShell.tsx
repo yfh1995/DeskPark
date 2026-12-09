@@ -57,10 +57,13 @@ export function TableShell({
   const [rules, setRules] = useState(false);
   const [look, setLook] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [abandonOpen, setAbandonOpen] = useState(false);
   const [emoteOpen, setEmoteOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const net = useOnline();
   const online_ = ctl.mode === 'online';
+  // 观战者：联机但在房间里没有座位。托管对他没有意义，返回就是真离开。
+  const spectator = online_ && ctl.seat === null;
   // 人机局：聊天只在本地记录；被 AI 接管的电脑会偶尔发言，也会回应玩家
   const [localChat, setLocalChat] = useState<ChatMessage[]>([]);
   const chatMessages = online_ ? net.chat : localChat;
@@ -153,9 +156,15 @@ export function TableShell({
     if (snd) playSound(snd);
   }, [ctl.version, ctl.last]);
 
+  const closeLeave = () => {
+    setConfirmLeave(false);
+    setAbandonOpen(false);
+  };
   const onBack = () => {
-    if (ctl.mode === 'online' && !ctl.over) setConfirmLeave(true);
-    else ctl.leave();
+    if (ctl.mode === 'online' && !ctl.over) {
+      setAbandonOpen(false);
+      setConfirmLeave(true);
+    } else ctl.leave();
   };
 
   const offline = ctl.mode === 'online' && net.status !== 'open';
@@ -305,16 +314,61 @@ export function TableShell({
 
       <Sheet
         open={confirmLeave}
-        onClose={() => setConfirmLeave(false)}
-        title="离开对局？"
-        subtitle="离开后你的座位将由电脑接替，对局会继续进行。"
+        onClose={closeLeave}
+        title={spectator ? '离开房间？' : abandonOpen ? '放弃本局？' : '离开对局？'}
+        subtitle={
+          spectator
+            ? '你正在观战，没有座位；返回大厅会直接离开这个房间。'
+            : abandonOpen
+              ? '放弃本局会立即把座位让给电脑，座位归属丢失，这一局无法再回来。'
+              : net.you?.lastOnline
+                ? '你是房间里最后一位在线玩家，离开则房间自动回收：本盘无法继续，其他托管中的玩家也回不来。确定托管离开吗？'
+                : '离开后你的座位进入托管，电脑替你出牌，输赢仍记在你的账号上。从首页随时能回到这张牌桌继续。'
+        }
         footer={
-          <>
-            <Button onClick={() => setConfirmLeave(false)}>再想想</Button>
-            <Button variant="danger" onClick={() => ctl.leave()}>
-              离开
-            </Button>
-          </>
+          spectator ? (
+            <>
+              <Button onClick={closeLeave}>再想想</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  ctl.leave();
+                  closeLeave();
+                }}
+              >
+                离开房间
+              </Button>
+            </>
+          ) : abandonOpen ? (
+            <>
+              <Button onClick={() => setAbandonOpen(false)}>返回</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  ctl.leave();
+                  closeLeave();
+                }}
+              >
+                确定放弃
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={closeLeave}>再想想</Button>
+              <Button variant="ghost" onClick={() => setAbandonOpen(true)}>
+                放弃本局
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  ctl.parkLeave();
+                  closeLeave();
+                }}
+              >
+                托管离开
+              </Button>
+            </>
+          )
         }
       />
     </div>

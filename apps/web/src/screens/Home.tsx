@@ -8,14 +8,14 @@ import { PlayingCard } from '../components/PlayingCard';
 import { PavilionMark } from '../components/Brand';
 import { MahjongTile } from '../components/MahjongTile';
 import { Avatar } from '../components/Seat';
-import { Button, IconButton } from '../components/ui';
+import { Button, IconButton, toast } from '../components/ui';
 import type { GameUI } from '../games';
 import { GAME_UIS } from '../games';
 import { fetchMe } from '../lib/account';
 import { clearSavedLocal, loadSavedLocal } from '../lib/controller';
 import { online, useOnline } from '../lib/online';
 import { navigate } from '../lib/router';
-import { profile } from '../lib/store';
+import { lastRoom, profile } from '../lib/store';
 import { markFreshStart } from './LocalGame';
 import { SettingsSheet } from './SettingsSheet';
 import { SetupSheet } from './SetupSheet';
@@ -103,6 +103,8 @@ function GameTile({
 export function Home() {
   const p = profile.use();
   const net = useOnline();
+  const recent = lastRoom.use();
+  const recentRoom = net.room ? null : recent.value;
   const [setup, setSetup] = useState<{ gameId: string; mode: 'local' | 'online' } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
@@ -120,6 +122,15 @@ export function Home() {
   }, []);
   const resume = GAME_UIS.map((g) => (loadSavedLocal(g.id) ? g.id : null)).find(Boolean) ?? null;
   const resumeDef = resume ? getGame(resume) : null;
+
+  // 服务端告知房间已被回收（全员托管/空闲）：清掉本地「最近房间」，并提示；
+  // 处理完立刻消费该通知，否则之后每次进首页都会再清一次、再弹一次
+  useEffect(() => {
+    if (net.roomDismissedAt === null) return;
+    lastRoom.set({ value: null });
+    toast('房间已解散');
+    online.clearDismissed();
+  }, [net.roomDismissedAt]);
 
   const join = () => {
     const c = normalizeRoomCode(code);
@@ -207,12 +218,36 @@ export function Home() {
               variant="ghost"
               size="sm"
               onClick={() => {
+                lastRoom.set({ value: null });
                 online.send({ t: 'leave' });
               }}
             >
               离开
             </Button>
             <Button variant="primary" size="sm" onClick={() => navigate(`/room/${net.room!.code}`)}>
+              回到房间
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {recentRoom && (
+        <section className="resume">
+          <div>
+            <strong>最近房间 {recentRoom.code}</strong>
+            <span>
+              {getGame(recentRoom.gameId)?.meta.name ?? '联机对局'} · 座位仍在，回去接着打
+            </span>
+          </div>
+          <div className="resume__actions">
+            <Button variant="ghost" size="sm" onClick={() => lastRoom.set({ value: null })}>
+              清除
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => navigate(`/room/${recentRoom.code}`)}
+            >
               回到房间
             </Button>
           </div>

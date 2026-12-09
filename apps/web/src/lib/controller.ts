@@ -8,7 +8,7 @@ import { aiCapable, aiTurn } from './ai/turn';
 import { online, useOnline } from './online';
 import { storage } from './platform';
 import { navigate } from './router';
-import { profile } from './store';
+import { lastRoom, profile } from './store';
 
 export interface PlayerInfo {
   name: string;
@@ -48,7 +48,13 @@ export interface GameController<V = any, A = any> {
   setAuto(on: boolean): void;
   canRestart: boolean;
   restart(): void;
+  /** 离开房间 / 对局：联机对局中会释放座位（真实离开） */
   leave(): void;
+  /**
+   * 联机对局中「托管离开」：座位进入托管并保留归属，人回到首页。
+   * 单机模式等同于返回首页。
+   */
+  parkLeave(): void;
 }
 
 /** 为电脑玩家挑选互不重复的形象，名字取自形象 */
@@ -206,6 +212,7 @@ export function useLocalController(
         );
       },
       leave: () => navigate('/'),
+      parkLeave: () => navigate('/'),
     };
     // table.version 变化时重新生成快照
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -252,7 +259,23 @@ export function useOnlineController(): GameController | null {
       canRestart: !!s.you?.isHost,
       restart: () => online.send({ t: 'start' }),
       leave: () => {
+        lastRoom.set({ value: null });
         online.send({ t: 'leave' });
+        navigate('/');
+      },
+      parkLeave: () => {
+        // 观战者没有座位，托管无从谈起：退化为真离开（否则服务端丢弃请求，旧卡片会被推回来）
+        if (seat === null) {
+          lastRoom.set({ value: null });
+          online.send({ t: 'leave' });
+          online.clearRoom();
+          navigate('/');
+          return;
+        }
+        // 只发托管，不发 leave：座位保留归属，结算仍记在玩家账号上
+        online.send({ t: 'auto', on: true, park: true });
+        // 本地立刻清房态：首页只留「最近房间」卡片，避免旧的「你在房间」卡（带真实 leave）出现
+        online.clearRoom();
         navigate('/');
       },
     };

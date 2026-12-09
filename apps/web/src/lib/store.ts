@@ -82,6 +82,16 @@ export const lastSetup = createStore<
   Record<string, { players: number; options: Record<string, unknown> }>
 >('park.lastSetup', {});
 
+/** 最近进入过的联机房间（用于首页「回到房间」；房间解散后清除） */
+export interface LastRoom {
+  code: string;
+  gameId: string;
+  /** 进入时间（毫秒） */
+  at: number;
+}
+
+export const lastRoom = createStore<{ value: LastRoom | null }>('park.lastRoom', { value: null });
+
 // 旧版本把「虚拟角色」当作头像模式存在 profile 里，迁移为显示设置
 if (profile.get().avatarMode === 'character') {
   settings.set({ figures: true });
