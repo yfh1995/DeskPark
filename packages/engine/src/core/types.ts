@@ -80,6 +80,16 @@ export interface GameDefinition<S = any, A = any, V = any, O = any> {
   /** 可选：需要系统定时推进时返回动作与延迟。 */
   autoAdvance?(state: S): { delayMs: number; action: A } | null;
   /**
+   * 可选：人工门——本阶段必须由真人自己推进、不能超时代打的座位。
+   *
+   * 只影响牌桌调度（`Table.schedule`）：命中的座位**不排超时定时器、不写 deadlines**，
+   * 因此不会被规则电脑代为行动；托管 / 掉线 / 电脑座位仍照常自动推进。
+   *
+   * 注意：这不改变 `activeSeats` 的语义。命中座位仍在 `activeSeats` 内，
+   * 这样它自己提交动作时才能通过 `Table.act` 的放行门。
+   */
+  humanGateSeats?(state: S): Seat[];
+  /**
    * 可选：把某个座位的 view 整理成给大模型看的局面与候选动作。
    * 返回 null 表示这一步不需要大模型（例如"准备"），由规则电脑处理。
    */

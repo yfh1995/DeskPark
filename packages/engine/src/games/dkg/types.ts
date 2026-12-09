@@ -306,6 +306,8 @@ export interface DkgPlayerView {
   /** 只有自己能看到漏胡门槛 */
   passFan: number | null;
   hand: Tile[] | null;
+  /** 胡的那一张（放炮牌 / 自摸牌）；未胡为 null。血战中途已胡者只公开这一张 */
+  winTile: Tile | null;
 }
 
 export interface DkgView {

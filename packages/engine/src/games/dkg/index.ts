@@ -328,7 +328,9 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
         declared: p.declared,
         qingTile: p.qingTile,
         passFan: s === seat ? p.passFan : null,
-        hand: over || p.won ? sortTiles(p.hand) : null,
+        // 只有本盘 / 本场结束后才公开整手牌；血战中途已胡者只公开胡的那一张（winTile）
+        hand: over ? sortTiles(p.hand) : null,
+        winTile: p.won?.tile ?? null,
       })),
       hand: me ? sortTiles(me.hand) : [],
       drawn: seat !== null && state.turn === seat && !w ? state.drawnThisTurn : null,
@@ -347,6 +349,16 @@ export const dkg: GameDefinition<DkgState, DkgAction, DkgView, DkgOptions> = {
       ready: state.ready,
       history: state.history,
     };
+  },
+
+  /**
+   * 准备阶段的人工门：结算后「准备下一盘」必须由真人自己点，不允超时代准备。
+   * 只在本盘已结束（roundOver）时生效；托管 / 掉线 / 电脑座位由牌桌照常自动准备。
+   * matchOver 不返回任何人——结算弹窗走「再来一场」，不经过准备门。
+   */
+  humanGateSeats(state) {
+    if (state.phase !== 'roundOver') return [];
+    return state.players.map((_, s) => s).filter((s) => !state.ready[s]);
   },
 
   isOver: (state) => state.phase === 'matchOver',

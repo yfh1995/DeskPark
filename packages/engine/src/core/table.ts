@@ -229,8 +229,12 @@ export class Table<G extends AnyGame = AnyGame> {
     }
 
     const active = new Set(this.def.activeSeats(this.state));
+    // 人工门：这些座位本阶段只能由真人自己推进，不排超时定时器、不写 deadlines
+    const gate = new Set(this.def.humanGateSeats?.(this.state) ?? []);
+    const gated = (seat: Seat) => gate.has(seat) && !this.isAutomated(seat);
     for (const seat of [...this.seatTimers.keys()]) {
-      if (!active.has(seat)) this.clearSeatTimer(seat);
+      // 不再需要行动的座位，以及被人工门接管的真人座位（含跨阶段残留的旧定时器）
+      if (!active.has(seat) || gated(seat)) this.clearSeatTimer(seat);
     }
 
     const auto = this.def.autoAdvance?.(this.state);
@@ -243,6 +247,8 @@ export class Table<G extends AnyGame = AnyGame> {
 
     for (const seat of active) {
       if (this.seatTimers.has(seat) || this.thinkingSeats.has(seat)) continue;
+      // 人工门命中的真人座位：不排超时定时器（准备阶段只能自己点）
+      if (gated(seat)) continue;
       let delay: number | null = null;
       if (this.isAutomated(seat)) {
         const s = this.seats[seat];
