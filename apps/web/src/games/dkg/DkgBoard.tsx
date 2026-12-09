@@ -51,6 +51,27 @@ function useWidth<T extends HTMLElement>() {
   return [ref, w] as const;
 }
 
+/**
+ * 牌桌倒计时心跳（250ms，与 `Seat` 内部同频）：只在有人进入时限时启动。
+ * 本人剩余时间显示在出牌按钮里、对手显示在其席位朝中心的一侧，
+ * 因此不依赖（也不修改）共用的 `Seat` 组件。
+ */
+function useTicking(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+/** 剩余秒数：向上取整，0 = 已到时限（等服务端裁决） */
+function secLeft(deadline: number, now: number) {
+  return Math.max(0, Math.ceil((deadline - now) / 1000));
+}
+
 function MeldRow({ melds, w }: { melds: DKG.DkgMeld[]; w: string }) {
   if (!melds.length) return null;
   return (
@@ -106,6 +127,8 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   const L = spectator ? null : v.legal;
   const [sel, setSel] = useState<number[]>([]);
   const [rootRef, width] = useWidth<HTMLDivElement>();
+  // 有任何人进入时限（出牌或表态）才起心跳，其余时间保持静止
+  const now = useTicking(Object.keys(ctl.deadlines).length > 0);
 
   const phaseKey = `${v.round}-${v.phase}-${mine.handCount}-${v.drawn ?? 'x'}-${v.window?.kind ?? ''}`;
   useEffect(() => setSel([]), [phaseKey]);
@@ -117,6 +140,12 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   // 轮到本人行动（含「只能出牌」的回合）时也要渲染倒计时：canAct 不含 L.discard
   const myActive = canAct || (!spectator && me in ctl.deadlines);
   useTurnCue(canAct);
+
+  // 本人剩余秒数：搬到出牌按钮里（`出牌 · 12s`），≤5 秒按钮红黄闪烁
+  const mySec = !spectator && me in ctl.deadlines ? secLeft(ctl.deadlines[me], now) : null;
+  // 出牌按钮在场时由它显示秒数，本人头像不再重复画计时环；
+  // 表态窗口（胡/碰/过）没有出牌按钮，仍保留头像倒计时。
+  const myTimerOnButton = !!L && !v.window && v.phase === 'play' && L.discard.length > 0;
 
   const drawnTile = v.drawn !== null ? (v.hand.find((t) => t.id === v.drawn) ?? null) : null;
   const handMain = drawnTile ? v.hand.filter((t) => t.id !== drawnTile.id) : v.hand;
@@ -210,12 +239,14 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
     const where = seatPos(s);
     const score = v.scores[s];
     const active = v.turn === s && !v.window && v.phase === 'play' && !p.won;
+    // 对手余时搬到「朝牌桌中心」的一侧，与出牌按钮同色；头像环不再重复画秒数
+    const cd = s !== me && ctl.deadlines[s] !== undefined ? secLeft(ctl.deadlines[s], now) : null;
     return (
       <div className={`dkg-seat is-${where} ${p.won ? 'is-won' : ''}`}>
         <Seat
           player={ctl.players[s]}
           active={active || s in ctl.deadlines}
-          deadline={ctl.deadlines[s]}
+          // 秒数已搬到朝中心一侧的 .dkg-seatcd：不传 deadline，Seat 内部就不画环/秒数
           total={ctl.turnTimeout}
           size={50}
           layout={where === 'top' ? 'row' : 'column'}
@@ -224,9 +255,10 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
         >
           {p.declared && <span className="dkg-badge is-bao">报</span>}
         </Seat>
+        {cd !== null && <span className={`dkg-seatcd ${cd <= 5 ? 'is-urgent' : ''}`}>{cd}s</span>}
         {p.won && (
           <span className="dkg-wonbadge">
-            {winLabel(p.won)} · {p.won.score.fanRaw} 番
+            {winLabel(p.won)} · 第 {p.won.group} 胡 · {p.won.score.fanRaw} 番
           </span>
         )}
         <div className="dkg-oppo">
@@ -344,10 +376,11 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
             {mine.declared && <span className="action-hint">已报胡：只能打摸到的这张</span>}
             <Button
               variant="felt-primary"
+              className={`dkg-discard ${mySec !== null && mySec <= 5 ? 'is-urgent' : ''}`}
               disabled={!(sel.length === 1 && L.discard.includes(sel[0]))}
               onClick={() => act({ type: 'discard', tile: sel[0] })}
             >
-              出牌
+              出牌{mySec !== null ? ` · ${mySec}s` : ''}
             </Button>
           </>
         )}
@@ -382,9 +415,6 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
         </span>
         <span className="chip">
           底分 <b className="num">1</b>
-        </span>
-        <span className="chip dkg-wallchip">
-          牌墙 <b className="num">{v.wallCount}</b> 张
         </span>
         {v.options.zimoFan && <span className="chip is-gold">自摸加番</span>}
         {v.options.sunshine && <span className="chip">晒太阳</span>}
@@ -424,7 +454,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
               );
             })}
             <div className="dkg-wall">
-              <small>余</small>
+              <small>余牌</small>
               <b className="num">{v.wallCount}</b>
             </div>
           </div>
@@ -445,7 +475,7 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
           <Seat
             player={ctl.players[me]}
             active={myActive}
-            deadline={ctl.deadlines[me]}
+            deadline={myTimerOnButton ? undefined : ctl.deadlines[me]}
             total={ctl.turnTimeout}
             size={48}
             layout="row"
@@ -579,7 +609,12 @@ function RoundResult({
         {r.wins.length > 0 && (
           <div className="dkg-wins">
             {r.wins.map((w) => (
-              <WinDetail key={`${w.seat}-${w.group}`} win={w} ctl={ctl} />
+              <WinDetail
+                key={`${w.seat}-${w.group}`}
+                win={w}
+                ctl={ctl}
+                sameGroup={r.wins.filter((x) => x.group === w.group).length}
+              />
             ))}
           </div>
         )}
@@ -713,6 +748,7 @@ function statusOf(r: DKG.DkgRoundResult, s: number) {
     const how = w.viaQing ? '请胡' : w.fromQing ? '接请' : w.selfDrawn ? '自摸' : '点炮';
     return (
       <>
+        <WinOrder win={w} sameGroup={r.wins.filter((x) => x.group === w.group).length} />{' '}
         <span className="mini-tag">{how}</span> {w.score.fanRaw} 番 ·{' '}
         <ScoreAmount score={w.score} />
       </>
@@ -730,8 +766,21 @@ function statusOf(r: DKG.DkgRoundResult, s: number) {
   return null;
 }
 
+/**
+ * 胡牌顺序标记。
+ * 引擎已按 group 升序排好（flow.ts:712），`group` 从 1 起（`++state.groups`），
+ * 同一 group 即一炮多响：并列同号并注明「一炮多响」，不按数组下标排成「第 1 胡 / 第 2 胡」。
+ */
+function WinOrder({ win, sameGroup }: { win: DKG.DkgWin; sameGroup: number }) {
+  return (
+    <span className="mini-tag is-order" title={`第 ${win.group} 组和牌`}>
+      第 {win.group} 胡{sameGroup > 1 ? ' · 一炮多响' : ''}
+    </span>
+  );
+}
+
 /** 单家和牌的番型拆解：基础牌型 / 加番项 / 接请单列 / 封顶与分数 */
-function WinDetail({ win, ctl }: { win: DKG.DkgWin; ctl: Ctl }) {
+function WinDetail({ win, ctl, sameGroup }: { win: DKG.DkgWin; ctl: Ctl; sameGroup: number }) {
   const s = win.score;
   const base = s.items.filter((it) => BASE_IDS.has(it.id));
   const add = s.items.filter((it) => ADD_IDS.has(it.id) && it.id !== 'jieqing');
@@ -743,6 +792,7 @@ function WinDetail({ win, ctl }: { win: DKG.DkgWin; ctl: Ctl }) {
       <div className="dkg-detail__head">
         <Avatar name={ctl.players[win.seat].name} avatar={ctl.players[win.seat].avatar} size={24} />
         <b>{ctl.players[win.seat].name}</b>
+        <WinOrder win={win} sameGroup={sameGroup} />
         <span className="mini-tag">{how}</span>
         <MahjongTile tile={win.tile} w="var(--rw)" />
         {win.from !== null && <small>{ctl.players[win.from].name} 放炮</small>}
