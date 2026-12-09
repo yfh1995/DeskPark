@@ -344,50 +344,58 @@
 }
 
 /* ---------- 出牌倒计时 ---------- */
-/* 出牌按钮内显示本人剩余秒数（`出牌 · 12s`），与对手朝中心的倒计时同为按钮色 */
+/* 本人秒数在出牌按钮内（`出牌 · 12s`）；他人秒数复用同一套按钮观感，贴在席位朝中心的一侧 */
 .dkg-discard {
   font-variant-numeric: tabular-nums;
 }
+/* 复用全局 .btn / .btn--felt-primary 的底色、圆角与阴影，只放大尺寸（≈ 出牌按钮量级） */
+.dkg-clock {
+  position: absolute;
+  z-index: 6;
+  height: clamp(32px, 4.8vh, 40px);
+  min-width: clamp(50px, 6.8vh, 70px);
+  padding: 0 clamp(11px, 1.5vh, 16px);
+  border-radius: 99px;
+  font-size: clamp(15px, 2.4vh, 19px);
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+/* 贴向牌桌中心：下家朝上、上家朝下、左右两家朝内 */
+.dkg-seat.is-bottom .dkg-clock {
+  top: 0;
+  left: 50%;
+  translate: -50% -55%;
+}
+.dkg-seat.is-top .dkg-clock {
+  bottom: 0;
+  left: 50%;
+  translate: -50% 55%;
+}
+.dkg-seat.is-left .dkg-clock {
+  right: 0;
+  top: 50%;
+  translate: 55% -50%;
+}
+.dkg-seat.is-right .dkg-clock {
+  left: 0;
+  top: 50%;
+  translate: -55% -50%;
+}
+/* 观众视角：0 号座位渲染在底部操作区（.dkg-me），同样偏向牌桌中心（上方） */
+.dkg-clock.is-anchor {
+  top: 0;
+  left: 50%;
+  translate: -50% -110%;
+}
+/* 最后 5 秒：红 ↔ 黄（0.9s 一个来回） */
 .dkg-discard.is-urgent,
-.dkg-seatcd.is-urgent {
+.dkg-clock.is-urgent {
   /* 底色改由 animation 的 background-color 驱动（可插值），先去掉渐变 */
   background-image: none;
   animation: dkg-urgent 0.9s ease-in-out infinite;
 }
-/* 对手余时：贴在席位朝牌桌中心的一侧（方向由 is-top/left/right 决定） */
-.dkg-seatcd {
-  position: absolute;
-  z-index: 6;
-  padding: 1px 7px;
-  border-radius: 99px;
-  background: linear-gradient(180deg, #f6e1b0, #d6b06b);
-  color: #33240c;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 17px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5);
-}
-.dkg-seat.is-top .dkg-seatcd {
-  bottom: -9px;
-  left: 50%;
-  translate: -50% 0;
-}
-.dkg-seat.is-left .dkg-seatcd {
-  right: -12px;
-  top: 50%;
-  translate: 0 -50%;
-}
-.dkg-seat.is-right .dkg-seatcd {
-  left: -12px;
-  top: 50%;
-  translate: 0 -50%;
-}
-/* 最后 5 秒：红 ↔ 黄（0.9s 一个来回） */
 @keyframes dkg-urgent {
   0%,
   100% {
@@ -401,7 +409,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .dkg-discard.is-urgent,
-  .dkg-seatcd.is-urgent {
+  .dkg-clock.is-urgent {
     animation: none;
     background-color: #dd4b3e;
     background-image: none;
@@ -813,6 +821,13 @@
   .dkg-seat.is-top .seat__meta {
     display: flex;
   }
+  /* 矮屏下计时件跟着缩一档，仍然明显大过旧的小胶囊 */
+  .dkg-clock {
+    height: 27px;
+    min-width: 44px;
+    padding: 0 10px;
+    font-size: 13.5px;
+  }
 }
 
 /* ---------- 竖屏手机 ---------- */
@@ -854,6 +869,18 @@
   /* 竖屏手牌上方留出与操作按钮的呼吸空间 */
   .dkg-hand {
     padding-top: calc(var(--tw) * 0.55);
+  }
+  /* 竖屏两侧列只有 62px：计时件缩一档，观众锚点改回文档流避免溢出屏幕 */
+  .dkg-clock {
+    height: 28px;
+    min-width: 46px;
+    padding: 0 10px;
+    font-size: 14px;
+  }
+  .dkg-clock.is-anchor {
+    position: static;
+    translate: none;
+    margin-top: 2px;
   }
   .dkg-detail__row > span {
     width: 3.4em;
