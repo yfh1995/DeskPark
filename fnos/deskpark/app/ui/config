@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "deskpark.Application": {
+      "title": "闲亭",
+      "icon": "images/icon-{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "${wizard_port}",
+      "url": "/",
+      "allUsers": true
+    }
+  }
+}

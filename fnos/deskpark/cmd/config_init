@@ -1,0 +1,11 @@
+#!/bin/bash
+# 应用设置初始化（打开设置页前执行）：只打日志。
+# 当前端口由 fnOS 用上次保存的 wizard_port 回填到 wizard/config 的 initValue。
+echo "=== 闲亭 DeskPark 设置初始化 ==="
+echo "时间: $(date)"
+echo "TRIM_PKGETC : ${TRIM_PKGETC}"
+if [ -r "${TRIM_PKGETC}/config.env" ]; then
+    echo "当前配置："
+    sed 's/^/  /' "${TRIM_PKGETC}/config.env"
+fi
+exit 0

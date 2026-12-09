@@ -1,0 +1,7 @@
+#!/bin/bash
+# 卸载初始化（执行前）：只打日志，不硬校验、不非 0 退出。
+echo "=== 闲亭 DeskPark 卸载初始化 ==="
+echo "时间: $(date)"
+echo "TRIM_PKGVAR : ${TRIM_PKGVAR}"
+echo "=== 卸载默认保留账号库与对局数据 ==="
+exit 0

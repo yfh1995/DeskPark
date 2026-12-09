@@ -1,0 +1,273 @@
+#!/bin/bash
+# 闲亭 DeskPark (deskpark) 生命周期脚本
+# 用法: main {start|stop|status}
+#   start  : 启动 Node 服务，成功 exit 0，失败 exit 1
+#   stop   : 先 TERM，最多等 10 秒后再 KILL
+#   status : 运行中 exit 0，未运行 exit 3，其他 exit 1
+#
+# 运行依赖 manifest 的 install_dep_apps = nodejs_v22
+# （/var/apps/nodejs_v22/target/bin/node，本机实测 v22.23.5）。
+#
+# 重要：install/upgrade 阶段的 wizard_* 变量在启动时读不到，端口与初始管理员凭据
+# 由 install_callback 落盘到 $TRIM_PKGETC/config.env 与 $TRIM_PKGVAR/.admin_bootstrap，
+# 本脚本只从文件读取。所有路径都从 TRIM_* 变量派生，绝不写死仓库目录。
+
+APP_NAME="deskpark"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+DATA_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
+ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+LOG_FILE="${DATA_DIR}/server.log"
+PID_FILE="${DATA_DIR}/server.pid"
+MAIN_JS="${APP_DIR}/server/dist/main.js"
+WEB_DIR="${APP_DIR}/web/dist"
+BOOTSTRAP="${DATA_DIR}/.admin_bootstrap"
+DEFAULT_PORT=8787
+NODE_BIN="/var/apps/nodejs_v22/target/bin/node"
+export PATH="/var/apps/nodejs_v22/target/bin:${PATH}"
+
+log_msg() {
+    mkdir -p "${DATA_DIR}" 2>/dev/null
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}" 2>/dev/null
+}
+
+# 把错误写进 $TRIM_TEMP_LOGFILE，fnOS 会弹窗展示给用户
+fail_msg() {
+    log_msg "ERROR: $1"
+    if [ -n "${TRIM_TEMP_LOGFILE}" ]; then
+        {
+            echo "$1"
+            echo ""
+            echo "--- 最近日志 (${LOG_FILE}) ---"
+            tail -n 20 "${LOG_FILE}" 2>/dev/null
+        } > "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+    fi
+    echo "$1" >&2
+}
+
+resolve_node() {
+    if [ -x "${NODE_BIN}" ]; then
+        echo "${NODE_BIN}"
+        return 0
+    fi
+    command -v node 2>/dev/null
+}
+
+# 端口优先级：etc/config.env 的 PORT > fnOS 解析出的服务端口 > 8787
+resolve_port() {
+    local p=""
+    if [ -r "${ETC_DIR}/config.env" ]; then
+        p=$(sed -n 's/^PORT=//p' "${ETC_DIR}/config.env" | head -n 1 | tr -d '[:space:]')
+    fi
+    if [ -z "${p}" ]; then
+        p="${TRIM_SERVICE_PORT}"
+    fi
+    case "${p}" in
+        ''|*[!0-9]*) p="" ;;
+    esac
+    if [ -n "${p}" ]; then
+        if [ "${p}" -lt 1024 ] || [ "${p}" -gt 65535 ]; then
+            log_msg "端口 ${p} 不在 1024-65535 范围内，回落 ${DEFAULT_PORT}"
+            p=""
+        fi
+    fi
+    if [ -z "${p}" ]; then
+        p="${DEFAULT_PORT}"
+    fi
+    echo "${p}"
+}
+
+check_process() {
+    local pid="$1"
+    [ -n "${pid}" ] || return 1
+    kill -0 "${pid}" 2>/dev/null
+}
+
+read_pid() {
+    [ -r "${PID_FILE}" ] || return 1
+    local pid
+    pid=$(head -n 1 "${PID_FILE}" 2>/dev/null | tr -d '[:space:]')
+    case "${pid}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    echo "${pid}"
+}
+
+is_running() {
+    local pid
+    pid=$(read_pid) || { rm -f "${PID_FILE}"; return 1; }
+    if ! check_process "${pid}"; then
+        rm -f "${PID_FILE}"
+        return 1
+    fi
+    # 防止 pid 复用误判：确认该进程确实是本应用的 main.js
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        if ! tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -q "server/dist/main.js"; then
+            log_msg "pid ${pid} 不属于本应用，清理 pidfile"
+            rm -f "${PID_FILE}"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+wait_health() {
+    local pid="$1"
+    local port="$2"
+    local i
+    for i in $(seq 1 20); do
+        sleep 0.5
+        if ! check_process "${pid}"; then
+            return 2
+        fi
+        if command -v curl >/dev/null 2>&1; then
+            if curl -fsS -m 2 --noproxy '*' "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+                return 0
+            fi
+        elif [ "${i}" -ge 4 ]; then
+            # 没有 curl 时退化为「进程存活 2 秒以上」
+            return 0
+        fi
+    done
+    return 1
+}
+
+start_process() {
+    if is_running; then
+        log_msg "已在运行，无需启动"
+        return 0
+    fi
+
+    local node_bin port
+    node_bin=$(resolve_node)
+    if [ -z "${node_bin}" ] || [ ! -x "${node_bin}" ]; then
+        fail_msg "未找到 Node 运行时（/var/apps/nodejs_v22/target/bin/node），请先安装 nodejs_v22 依赖应用。"
+        return 1
+    fi
+    if [ ! -f "${MAIN_JS}" ]; then
+        fail_msg "应用文件缺失：${MAIN_JS}，安装包可能不完整，请尝试重新安装。"
+        return 1
+    fi
+    if [ ! -f "${WEB_DIR}/index.html" ]; then
+        fail_msg "前端产物缺失：${WEB_DIR}/index.html，安装包可能不完整，请尝试重新安装。"
+        return 1
+    fi
+
+    port=$(resolve_port)
+    mkdir -p "${DATA_DIR}" 2>/dev/null
+
+    ADMIN_USERNAME=""
+    ADMIN_PASSWORD=""
+    if [ -r "${BOOTSTRAP}" ]; then
+        # shellcheck disable=SC1090
+        . "${BOOTSTRAP}"
+        log_msg "已从 .admin_bootstrap 载入初始管理员凭据（用户名：${ADMIN_USERNAME}）"
+    else
+        log_msg "未找到 .admin_bootstrap，跳过初始管理员创建（账号库已有 owner 时属正常）"
+    fi
+
+    log_msg "启动服务: node=${node_bin} port=${port}"
+    log_msg "AUTH_DATA_DIR=${DATA_DIR} STATIC_DIR=${WEB_DIR}"
+    cd "${APP_DIR}/server" || {
+        fail_msg "无法进入应用目录 ${APP_DIR}/server"
+        return 1
+    }
+
+    NODE_ENV="production" \
+    HOST="0.0.0.0" \
+    PORT="${port}" \
+    AUTH_MODE="on" \
+    AUTH_REGISTRATION_MODE="invite" \
+    AUTH_DATA_DIR="${DATA_DIR}" \
+    STATIC_DIR="${WEB_DIR}" \
+    TURN_TIMEOUT_MS="30000" \
+    ADMIN_USERNAME="${ADMIN_USERNAME}" \
+    ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
+    nohup "${node_bin}" "${MAIN_JS}" >> "${LOG_FILE}" 2>&1 &
+
+    local pid=$!
+    printf "%s" "${pid}" > "${PID_FILE}"
+
+    wait_health "${pid}" "${port}"
+    case $? in
+        0)
+            log_msg "服务已启动（pid=${pid} port=${port}）"
+            return 0
+            ;;
+        2)
+            rm -f "${PID_FILE}"
+            fail_msg "服务启动失败（进程已退出）。端口 ${port} 可能被占用，详见日志 ${LOG_FILE}。"
+            return 1
+            ;;
+        *)
+            fail_msg "服务启动超时：10 秒内未通过健康检查 http://127.0.0.1:${port}/healthz，详见日志 ${LOG_FILE}。"
+            return 1
+            ;;
+    esac
+}
+
+stop_process() {
+    local pid
+    pid=$(read_pid) || {
+        log_msg "未在运行（无有效 pidfile）"
+        return 0
+    }
+    if ! check_process "${pid}"; then
+        rm -f "${PID_FILE}"
+        log_msg "未在运行（pid ${pid} 已不存在）"
+        return 0
+    fi
+
+    log_msg "停止服务（pid=${pid}）"
+    kill -TERM "${pid}" 2>/dev/null
+    local i
+    for i in $(seq 1 20); do
+        sleep 0.5
+        if ! check_process "${pid}"; then
+            rm -f "${PID_FILE}"
+            log_msg "服务已停止"
+            return 0
+        fi
+    done
+    log_msg "TERM 后 10 秒仍未退出，发送 KILL"
+    kill -KILL "${pid}" 2>/dev/null
+    sleep 1
+    rm -f "${PID_FILE}"
+    if check_process "${pid}"; then
+        fail_msg "无法停止服务（pid=${pid}）"
+        return 1
+    fi
+    return 0
+}
+
+status_process() {
+    if is_running; then
+        log_msg "状态：运行中"
+        return 0
+    fi
+    log_msg "状态：未运行"
+    return 3
+}
+
+case "${1}" in
+    start)
+        start_process
+        exit $?
+        ;;
+    stop)
+        stop_process
+        exit $?
+        ;;
+    status)
+        status_process
+        exit $?
+        ;;
+    restart)
+        stop_process
+        start_process
+        exit $?
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|status|restart}" >&2
+        exit 1
+        ;;
+esac
