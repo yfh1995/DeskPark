@@ -8,7 +8,7 @@ import { PlayingCard } from '../components/PlayingCard';
 import { PavilionMark } from '../components/Brand';
 import { MahjongTile } from '../components/MahjongTile';
 import { Avatar } from '../components/Seat';
-import { Button, IconButton } from '../components/ui';
+import { Button, IconButton, toast } from '../components/ui';
 import type { GameUI } from '../games';
 import { GAME_UIS } from '../games';
 import { fetchMe } from '../lib/account';
@@ -122,6 +122,13 @@ export function Home() {
   }, []);
   const resume = GAME_UIS.map((g) => (loadSavedLocal(g.id) ? g.id : null)).find(Boolean) ?? null;
   const resumeDef = resume ? getGame(resume) : null;
+
+  // 服务端告知房间已被回收（全员托管/空闲）：清掉本地「最近房间」，并提示
+  useEffect(() => {
+    if (net.roomDismissedAt === null) return;
+    lastRoom.set({ value: null });
+    toast('房间已解散');
+  }, [net.roomDismissedAt]);
 
   const join = () => {
     const c = normalizeRoomCode(code);

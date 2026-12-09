@@ -178,4 +178,57 @@ describe('对局中托管离开', () => {
       hub.dispose();
     }
   });
+
+  it('托管连接不再收到 room 快照：首页不会渲染旧的「你在房间」卡片', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, b, room } = setupPlaying(hub);
+      const seatA = room.seatOf(a.playerId)!;
+      a.send({ t: 'auto', on: true, park: true });
+      const roomsBefore = a.sent.filter((m) => m.t === 'room').length;
+
+      // 任意触发一次 broadcastRoom（改名）
+      b.send({ t: 'rename', name: '乙二号' });
+
+      expect(a.sent.filter((m) => m.t === 'room').length).toBe(roomsBefore);
+      // 其他在线玩家照常收到快照，并且能看到该座位的「托管中」状态
+      const seenByB = b.last('room')!;
+      expect(seenByB.room.seats[seatA].auto).toBe(true);
+      expect(seenByB.room.seats[seatA].kind).toBe('human');
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('别人掉线未托管时 lastOnline 不为 true（不夸大口径）', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, b, room } = setupPlaying(hub);
+      b.onClose(); // 掉线，但没有主动托管 → 房间仍走 roomIdleMs 宽限
+      a.send({ t: 'rename', name: '甲二号' });
+
+      const seen = a.last('room')!;
+      expect(seen.you.lastOnline).toBe(false);
+      expect(hub.rooms.has(room.code)).toBe(true);
+    } finally {
+      hub.dispose();
+    }
+  });
+
+  it('托管离开后新建房间：旧座位的 ghost 被释放', () => {
+    const hub = new Hub({ turnTimeoutMs: 5000, seatGraceMs: 120_000, roomIdleMs: 60_000 });
+    try {
+      const { a, room } = setupPlaying(hub);
+      const seatA = room.seatOf(a.playerId)!;
+      a.send({ t: 'auto', on: true, park: true });
+      expect(room.seatOf(a.playerId)).toBe(seatA);
+
+      a.send({ t: 'create', gameId: 'highcard', seats: 2 });
+
+      expect(room.seatOf(a.playerId)).toBe(null);
+      expect(room.seats[seatA].kind).not.toBe('human');
+    } finally {
+      hub.dispose();
+    }
+  });
 });

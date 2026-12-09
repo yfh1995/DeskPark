@@ -266,6 +266,8 @@ export function useOnlineController(): GameController | null {
       parkLeave: () => {
         // 只发托管，不发 leave：座位保留归属，结算仍记在玩家账号上
         online.send({ t: 'auto', on: true, park: true });
+        // 本地立刻清房态：首页只留「最近房间」卡片，避免旧的「你在房间」卡（带真实 leave）出现
+        online.clearRoom();
         navigate('/');
       },
     };

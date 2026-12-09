@@ -168,14 +168,23 @@ class Room {
     const online = this.onlineHumanIds();
     for (const id of this.memberIds()) {
       const c = this.hub.clientById(id);
-      c?.send?.({
+      if (!c?.send) continue;
+      const seat = this.seatOf(id);
+      // 托管离开的人已经回到首页：不再向他推房间快照，
+      // 否则首页会继续渲染旧的「你在房间 XXXX 中」卡片（那张卡上的「离开」是真实 leave）
+      if (seat !== null && this.seats[seat].parked) continue;
+      // 「最后一位在线玩家」＝唯一的在线人类，且其他人类座位都已主动托管；
+      // 若别人只是掉线未托管，离开后房间还要走 roomIdleMs 宽限，不能这样承诺。
+      const othersAuto = this.seats.every(
+        (s) => s.kind !== 'human' || s.playerId === id || s.auto === true,
+      );
+      c.send({
         t: 'room',
         room,
         you: {
-          seat: this.seatOf(id),
+          seat,
           isHost: id === this.hostId,
-          // 服务端权威判断：只有一位在线人类且就是自己时，离开会直接解散房间
-          lastOnline: online.length === 1 && online[0] === id,
+          lastOnline: seat !== null && online.length === 1 && online[0] === id && othersAuto,
         },
       });
     }
@@ -393,6 +402,19 @@ export class Hub {
     c.send?.({ t: 'error', message });
   }
 
+  /**
+   * 这个客户端实际占着的房间：优先 c.roomCode；托管离开会清空 roomCode，
+   * 但座位仍留着，所以要按座位/观战身份兜底找一遍，避免旧房留下永久托管 ghost。
+   */
+  private roomOf(c: Client): Room | null {
+    const byCode = c.roomCode ? this.rooms.get(c.roomCode) : undefined;
+    if (byCode) return byCode;
+    return (
+      [...this.rooms.values()].find((r) => r.seatOf(c.id) !== null || r.spectators.has(c.id)) ??
+      null
+    );
+  }
+
   private handle(c: Client, msg: ClientMessage): void {
     const room = c.roomCode ? this.rooms.get(c.roomCode) : undefined;
     switch (msg.t) {
@@ -414,7 +436,9 @@ export class Hub {
       case 'create': {
         const def = getGame(String(msg.gameId));
         if (!def) return this.error(c, '未知玩法');
-        if (room) this.leave(c, room);
+        // 可能是托管离开后仍在旧房占着座位（roomCode 已清空），先释放再建新房
+        const prev = this.roomOf(c);
+        if (prev) this.leave(c, prev);
         const seatCount = Math.max(
           def.meta.minPlayers,
           Math.min(def.meta.maxPlayers, Number(msg.seats) || def.meta.defaultPlayers),
@@ -433,7 +457,8 @@ export class Hub {
         const code = normalizeRoomCode(String(msg.code ?? ''));
         const r = this.rooms.get(code);
         if (!r) return this.error(c, `房间 ${code || ''} 不存在或已解散`);
-        if (room && room !== r) this.leave(c, room);
+        const prev = this.roomOf(c);
+        if (prev && prev !== r) this.leave(c, prev);
         c.roomCode = code;
         const isNew = r.seatOf(c.id) === null && !r.spectators.has(c.id);
         if (isNew) {
@@ -460,9 +485,7 @@ export class Hub {
       }
       case 'leave': {
         // 托管离开后 c.roomCode 已清空，但仍可能占着一个座位；按成员身份找到房间再释放
-        const target =
-          room ??
-          [...this.rooms.values()].find((r) => r.seatOf(c.id) !== null || r.spectators.has(c.id));
+        const target = room ?? this.roomOf(c);
         if (target) this.leave(c, target);
         c.send?.({ t: 'left' });
         return;

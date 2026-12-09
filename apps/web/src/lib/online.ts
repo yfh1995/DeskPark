@@ -27,6 +27,8 @@ export interface OnlineState {
   emotes: Emote[];
   /** 当前房间的聊天记录 */
   chat: ChatMessage[];
+  /** 房间被服务端回收（全员托管/空闲）的时间戳，用于首页 toast 兜底 */
+  roomDismissedAt: number | null;
 }
 
 const initial: OnlineState = {
@@ -39,6 +41,7 @@ const initial: OnlineState = {
   error: null,
   emotes: [],
   chat: [],
+  roomDismissedAt: null,
 };
 
 /** 联机客户端：自动重连（指数退避）、离线消息排队、状态可订阅。 */
@@ -158,6 +161,15 @@ class OnlineClient {
     this.patch({ error: null });
   }
 
+  /**
+   * 托管离开后本地立刻清掉房间态：服务端仍保留我的座位（可能还会广播），
+   * 但首页不该再显示「你在房间 XXXX 中」那张旧卡片——它的「离开」是真实 leave，
+   * 会把托管座位换成电脑、丢掉 playerId。首页改用本地「最近房间」卡片。
+   */
+  clearRoom(): void {
+    this.patch({ room: null, you: null, game: null, chat: [] });
+  }
+
   private onMessage(m: ServerMessage) {
     switch (m.t) {
       case 'welcome':
@@ -194,7 +206,13 @@ class OnlineClient {
         this.patch({ game: m, clockOffset: m.serverTime - Date.now() });
         break;
       case 'left':
-        this.patch({ room: null, you: null, game: null, chat: [] });
+        this.patch({
+          room: null,
+          you: null,
+          game: null,
+          chat: [],
+          roomDismissedAt: m.roomDismissed ? Date.now() : this.state.roomDismissedAt,
+        });
         break;
       case 'error':
         this.patch({ error: { message: m.message, code: m.code, at: Date.now() } });
