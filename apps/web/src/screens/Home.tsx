@@ -1,9 +1,9 @@
 import type { AnyGame, GameCategory } from '@park/engine';
 import { getGame } from '@park/engine';
 import { normalizeRoomCode } from '@park/protocol';
-import { ArrowRight, Code2, Play, Settings2, Users } from 'lucide-react';
+import { ArrowRight, Code2, KeyRound, Play, Settings2, Users } from 'lucide-react';
 import type { CSSProperties } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PlayingCard } from '../components/PlayingCard';
 import { PavilionMark } from '../components/Brand';
 import { MahjongTile } from '../components/MahjongTile';
@@ -11,6 +11,7 @@ import { Avatar } from '../components/Seat';
 import { Button, IconButton } from '../components/ui';
 import type { GameUI } from '../games';
 import { GAME_UIS } from '../games';
+import { fetchMe } from '../lib/account';
 import { clearSavedLocal, loadSavedLocal } from '../lib/controller';
 import { online, useOnline } from '../lib/online';
 import { navigate } from '../lib/router';
@@ -104,7 +105,19 @@ export function Home() {
   const net = useOnline();
   const [setup, setSetup] = useState<{ gameId: string; mode: 'local' | 'online' } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);
   const [code, setCode] = useState('');
+
+  // 邀请管理只对 owner 显示；前端隐藏不是安全边界，服务端另有权限校验。
+  useEffect(() => {
+    let alive = true;
+    void fetchMe().then((me) => {
+      if (alive) setIsOwner(me.authenticated && me.user.role === 'owner');
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const resume = GAME_UIS.map((g) => (loadSavedLocal(g.id) ? g.id : null)).find(Boolean) ?? null;
   const resumeDef = resume ? getGame(resume) : null;
 
@@ -137,6 +150,11 @@ export function Home() {
           </span>
         </div>
         <div className="home__me">
+          {isOwner && (
+            <IconButton label="邀请管理" onClick={() => navigate('/admin/invites')}>
+              <KeyRound size={19} />
+            </IconButton>
+          )}
           <button className="me-chip" onClick={() => setSettingsOpen(true)} aria-label="修改昵称">
             <Avatar name={p.name} avatar={p.avatar} size={28} />
             <span>{p.name}</span>

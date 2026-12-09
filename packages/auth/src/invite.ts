@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 
-import { INVITE_ALPHABET, INVITE_CODE_LENGTH } from './constants';
+import { DAY_MS, INVITE_ALPHABET, INVITE_CODE_LENGTH } from './constants';
 import type { Invite, Validation } from './model';
+import type { AuthStore } from './store';
 
 export type { Invite };
 
@@ -52,6 +53,44 @@ export function createInvites(
 }
 
 export type InviteFailure = 'not_found' | 'used' | 'expired';
+
+/** 邀请码在给定时刻的状态：已使用优先于已过期。 */
+export type InviteState = 'unused' | 'used' | 'expired';
+
+export function inviteState(invite: Invite, now: number): InviteState {
+  if (invite.usedBy !== undefined) return 'used';
+  if (invite.expiresAt !== undefined && now >= invite.expiresAt) return 'expired';
+  return 'unused';
+}
+
+/** 有效天数换算成到期时间；省略表示永久有效。 */
+export function inviteExpiryFromDays(now: number, days: number | undefined): number | undefined {
+  return days === undefined ? undefined : now + days * DAY_MS;
+}
+
+export interface CreateStoredInvitesOptions {
+  /** 有效天数，省略表示永久有效。 */
+  days?: number;
+}
+
+/**
+ * 生成并落库：生成与写入放在同一个 store 事务里，避免 CLI 与 HTTP 并发时交错。
+ * 管理 CLI（invite:new）与 HTTP（POST /api/auth/invites）共用这一处，不各写一份。
+ */
+export async function createStoredInvites(
+  store: AuthStore,
+  count: number,
+  now: number,
+  options: CreateStoredInvitesOptions = {},
+): Promise<Invite[]> {
+  const expiresAt = inviteExpiryFromDays(now, options.days);
+  const invites = createInvites(count, now, expiresAt === undefined ? {} : { expiresAt });
+  if (invites.length === 0) return invites;
+  await store.withLock((tx) => {
+    for (const invite of invites) tx.upsertInvite(invite);
+  });
+  return invites;
+}
 
 export type ConsumeInviteResult =
   { ok: true; invites: Invite[] } | { ok: false; reason: InviteFailure };

@@ -51,6 +51,8 @@ export const USER_ID_BYTES = 12;
 export const SESSION_ID_BYTES = 32;
 
 export const INVITE_CODE_LENGTH = 8;
+/** 单次批量生成上限（HTTP 接口用；CLI 不受此限制，保持原有行为）。 */
+export const INVITE_BATCH_MAX = 50;
 /** Crockford Base32：剔除 0/1/I/L/O/U 等易混字符，共 32 个（整除 256，取模无偏）。 */
 export const INVITE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 

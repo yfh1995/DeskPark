@@ -6,6 +6,9 @@ import {
   DEFAULT_REGISTRATION_MODE,
   consumeInvite,
   createInvites,
+  createStoredInvites,
+  inviteExpiryFromDays,
+  inviteState,
   normalizeInviteCode,
   validateInviteCode,
 } from '../src/invite';
@@ -73,6 +76,50 @@ describe('邀请码核销', () => {
     const invites = createInvites(1, T0);
     const grouped = `${invites[0].code.slice(0, 4)}-${invites[0].code.slice(4)}`.toLowerCase();
     expect(consumeInvite(invites, grouped, 'u1', T0).ok).toBe(true);
+  });
+});
+
+describe('邀请码状态与落库', () => {
+  it('未使用 / 已使用 / 已过期，已使用优先', () => {
+    expect(inviteState({ code: 'ABCD2345', createdAt: T0 }, T0)).toBe('unused');
+    expect(inviteState({ code: 'ABCD2345', createdAt: T0, usedBy: 'u1', usedAt: T0 }, T0)).toBe(
+      'used',
+    );
+    expect(
+      inviteState({ code: 'ABCD2345', createdAt: T0, expiresAt: T0 + DAY_MS }, T0 + DAY_MS),
+    ).toBe('expired');
+    expect(
+      inviteState({ code: 'ABCD2345', createdAt: T0, expiresAt: T0 + DAY_MS }, T0 + DAY_MS - 1),
+    ).toBe('unused');
+    // 先核销后到期：仍按「已使用」展示
+    expect(
+      inviteState(
+        { code: 'ABCD2345', createdAt: T0, usedBy: 'u1', usedAt: T0, expiresAt: T0 },
+        T0 + 1,
+      ),
+    ).toBe('used');
+  });
+
+  it('inviteExpiryFromDays 省略天数即永久有效', () => {
+    expect(inviteExpiryFromDays(T0, undefined)).toBeUndefined();
+    expect(inviteExpiryFromDays(T0, 7)).toBe(T0 + 7 * DAY_MS);
+  });
+
+  it('createStoredInvites 在一个事务里生成并落库', async () => {
+    const store = createMemoryStore();
+    await store.load();
+    const created = await createStoredInvites(store, 3, T0, { days: 2 });
+    expect(created).toHaveLength(3);
+
+    const stored = store.listInvites();
+    expect(stored).toHaveLength(3);
+    for (const invite of created) {
+      expect(stored.find((item) => item.code === invite.code)?.expiresAt).toBe(T0 + 2 * DAY_MS);
+    }
+
+    // count 0 不写库，也不报错
+    expect(await createStoredInvites(store, 0, T0)).toEqual([]);
+    expect(store.listInvites()).toHaveLength(3);
   });
 });
 
