@@ -11,7 +11,8 @@ import { PixelAvatar } from '../components/pixel/PixelAvatar';
 import type { VirtualCharacter } from '../lib/characters';
 import { figureHeight, findCharacter, useCharacters } from '../lib/characters';
 import { profile, settings } from '../lib/store';
-import type { FeltTheme } from '../lib/store';
+import type { FeltTheme, SpeechMode, SpeechRate, SpeechVolume } from '../lib/store';
+import { storage } from '../lib/platform';
 
 export const FELTS: { value: FeltTheme; label: string; color: string }[] = [
   { value: 'jade', label: '墨绿', color: '#2a6152' },
@@ -19,6 +20,31 @@ export const FELTS: { value: FeltTheme; label: string; color: string }[] = [
   { value: 'wine', label: '酒红', color: '#6a2f3b' },
   { value: 'graphite', label: '石墨', color: '#3b3d40' },
 ];
+
+/** 语音播报：档位 / 语速 / 音量 */
+const SPEECH_OPTIONS: { value: SpeechMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'key', label: '碰杠胡' },
+  { value: 'all', label: '全部' },
+];
+const SPEECH_RATE_OPTIONS: { value: SpeechRate; label: string }[] = [
+  { value: 0.9, label: '慢' },
+  { value: 1.15, label: '适中' },
+  { value: 1.4, label: '快' },
+];
+const SPEECH_VOLUME_OPTIONS: { value: SpeechVolume; label: string }[] = [
+  { value: 'low', label: '轻' },
+  { value: 'mid', label: '中' },
+  { value: 'high', label: '响' },
+];
+
+/** 首次开启语音时提示一次：iOS 静音键无法用程序检测，只能靠用户自己关 */
+const SPEECH_HINT_KEY = 'park.speechHint';
+function hintSilentSwitchOnce() {
+  if (storage.get(SPEECH_HINT_KEY, false)) return;
+  storage.set(SPEECH_HINT_KEY, true);
+  toast('若无声音，请关闭手机静音键');
+}
 
 export function NameEditor() {
   const p = profile.use();
@@ -309,6 +335,34 @@ export function SettingsSheet({
       <Field label="音效">
         <Switch checked={s.sound} onChange={(v) => settings.set({ sound: v })} />
       </Field>
+      <Field label="语音播报" hint="碰 / 杠 / 胡 时报出牌名">
+        <Segmented
+          value={s.speech}
+          onChange={(v) => {
+            settings.set({ speech: v });
+            if (v !== 'off') hintSilentSwitchOnce();
+          }}
+          options={SPEECH_OPTIONS}
+        />
+      </Field>
+      {s.speech !== 'off' && (
+        <>
+          <Field label="语速">
+            <Segmented
+              value={s.speechRate}
+              onChange={(v) => settings.set({ speechRate: v })}
+              options={SPEECH_RATE_OPTIONS}
+            />
+          </Field>
+          <Field label="音量">
+            <Segmented
+              value={s.speechVolume}
+              onChange={(v) => settings.set({ speechVolume: v })}
+              options={SPEECH_VOLUME_OPTIONS}
+            />
+          </Field>
+        </>
+      )}
       <Field label="界面">
         <Segmented
           value={s.theme}

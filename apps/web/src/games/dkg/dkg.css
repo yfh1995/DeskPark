@@ -341,7 +341,7 @@
   letter-spacing: 0.1em;
   pointer-events: none;
   white-space: nowrap;
-  animation: shout 1.5s var(--ease-out) forwards;
+  animation: shout 1s var(--ease-out) forwards;
 }
 .dkg-shout.is-me {
   top: auto;

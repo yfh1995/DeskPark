@@ -25,6 +25,12 @@ export function createStore<T extends object>(key: string, initial: T) {
 
 export type FeltTheme = 'jade' | 'indigo' | 'wine' | 'graphite';
 export type ColorTheme = 'system' | 'light' | 'dark';
+/** 语音播报档位：off 关闭 / key 只播碰杠胡类 / all 连出牌也播 */
+export type SpeechMode = 'off' | 'key' | 'all';
+/** 语速三档（1.0 为原速，语音听感上 1.15 才接近自然语速） */
+export type SpeechRate = 0.9 | 1.15 | 1.4;
+/** 音量三档：轻 / 中 / 响 */
+export type SpeechVolume = 'low' | 'mid' | 'high';
 
 export interface Settings {
   felt: FeltTheme;
@@ -34,6 +40,10 @@ export interface Settings {
   cardCounter: boolean;
   /** 虚拟形象模式：牌桌上所有人（包括电脑）以全身像素立绘显示 */
   figures: boolean;
+  /** 语音播报（牌桌上的「碰 / 杠 / 胡」念牌名） */
+  speech: SpeechMode;
+  speechRate: SpeechRate;
+  speechVolume: SpeechVolume;
 }
 
 export const settings = createStore<Settings>('park.settings', {
@@ -43,6 +53,9 @@ export const settings = createStore<Settings>('park.settings', {
   theme: 'system',
   cardCounter: true,
   figures: false,
+  speech: 'key',
+  speechRate: 1.15,
+  speechVolume: 'mid',
 });
 
 const NAMES = [
