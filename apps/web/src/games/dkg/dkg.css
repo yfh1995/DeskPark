@@ -1,5 +1,6 @@
 .dkg-board {
   --gap: 2px;
+  /* vh 作旧内核回退（dvh 见文件末 @supports） */
   --rw: clamp(15px, min(2.45vw, 4.4vh), 26px);
   position: absolute;
   inset: 0;
@@ -200,6 +201,10 @@
   gap: 8px;
   align-items: center;
   justify-items: center;
+  /* 极窄/极矮时宁可裁掉最早的水牌，也不许牌桌画到操作行与手牌上 */
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 .dkg-river {
   display: flex;
@@ -249,8 +254,9 @@
 .dkg-compass {
   grid-area: cp;
   position: relative;
-  width: max(74px, calc(var(--rw) * 3.4));
-  height: max(74px, calc(var(--rw) * 3.4));
+  /* 去掉 74px 硬底：矮屏随视口缩小，避免把牌桌顶出操作行 */
+  width: clamp(52px, 19vh, 74px);
+  height: clamp(52px, 19vh, 74px);
   border-radius: 16px;
   background:
     radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.08), transparent 70%),
@@ -807,13 +813,13 @@
 }
 
 /* ---------- 矮屏（横屏手机 / 小窗口） ---------- */
-@media (max-height: 500px) {
+@media (orientation: landscape) and (max-height: 500px) {
   .dkg-board {
     --rw: clamp(13px, min(2.2vw, 3.9vh), 22px);
     padding: 0 10px 4px;
   }
   .dkg-info {
-    top: -52px;
+    top: calc(-1 * var(--top-offset));
     left: 50%;
     translate: -50% 0;
     flex-wrap: nowrap;
@@ -834,6 +840,9 @@
   .dkg-river.is-top,
   .dkg-river.is-bottom {
     min-height: calc(var(--rw) * 1.41 + var(--gap));
+    /* 最多两行：再多的水牌在牌河内部裁掉，别把整张牌桌顶到操作行上 */
+    max-height: calc(var(--rw) * 1.41 * 2 + var(--gap));
+    overflow: hidden;
   }
   .dkg-river.is-left,
   .dkg-river.is-right {
@@ -854,18 +863,42 @@
   }
 }
 
+/* 极矮一档（568×320 手机横屏 / 分屏）：再压顶栏与操作行，避免牌桌压到出牌按钮 */
+@media (orientation: landscape) and (max-height: 380px) {
+  .dkg-board {
+    --rw: clamp(12px, min(2.1vw, 3.5vh), 20px);
+    padding: 0 8px 2px;
+  }
+  .dkg-act {
+    min-height: 40px;
+    padding: 0;
+  }
+  .dkg-table {
+    gap: 4px;
+  }
+  .dkg-info .chip {
+    height: 22px;
+    font-size: 11px;
+  }
+  .dkg-hand {
+    padding-top: calc(var(--tw) * 0.24);
+  }
+}
+
 /* ---------- 竖屏手机 ---------- */
 @media (orientation: portrait) and (max-width: 600px) {
   .dkg-board {
     grid-template-columns: 62px minmax(0, 1fr) 62px;
-    padding: 34px 6px 8px;
+    /* 顶部预留「横屏提示 + 信息胶囊（可能换行）」两段，避免互相遮挡 */
+    padding: 86px 6px 8px;
+    --rw: clamp(14px, min(2.25vw, 4.4vh), 26px);
   }
   /* 竖屏时把横屏提示移到信息条上方的一行，避免与胶囊叠在一起 */
   .dkg-board .rotate-tip {
-    top: 10px;
+    top: 8px;
   }
   .dkg-info {
-    top: 2px;
+    top: 26px;
     left: 50%;
     translate: -50% 0;
     justify-content: center;
@@ -874,6 +907,26 @@
   }
   .dkg-log {
     display: none;
+  }
+  /* 窄屏两侧只留 62px：让上下牌河铺满中间列、左右牌河各占一列，
+     否则 9 张牌的宽度会顶宽中间列，整张牌桌横向溢出压到两侧席位 */
+  .dkg-table {
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas:
+      'rt rt rt'
+      'rl cp rr'
+      'rb rb rb';
+  }
+  .dkg-river.is-top,
+  .dkg-river.is-bottom,
+  .dkg-river.is-left,
+  .dkg-river.is-right {
+    width: 100%;
+  }
+  .dkg-compass {
+    width: clamp(48px, 16vh, 74px);
+    height: clamp(48px, 16vh, 74px);
   }
   .dkg-act {
     flex-direction: column;
@@ -908,5 +961,35 @@
   }
   .dkg-detail__row > span {
     width: 3.4em;
+  }
+}
+
+/* dvh 可用的内核：按「动态视口」算，iOS 横屏地址栏收放后不再按大视口高估 */
+@supports (height: 100dvh) {
+  .dkg-board {
+    --rw: clamp(15px, min(2.45vw, 4.4dvh), 26px);
+  }
+  .dkg-compass {
+    width: clamp(52px, 19dvh, 74px);
+    height: clamp(52px, 19dvh, 74px);
+  }
+  @media (orientation: landscape) and (max-height: 500px) {
+    .dkg-board {
+      --rw: clamp(13px, min(2.2vw, 3.9dvh), 22px);
+    }
+  }
+  @media (orientation: landscape) and (max-height: 380px) {
+    .dkg-board {
+      --rw: clamp(12px, min(2.1vw, 3.5dvh), 20px);
+    }
+  }
+  @media (orientation: portrait) and (max-width: 600px) {
+    .dkg-board {
+      --rw: clamp(14px, min(2.25vw, 4.4dvh), 26px);
+    }
+    .dkg-compass {
+      width: clamp(48px, 16dvh, 74px);
+      height: clamp(48px, 16dvh, 74px);
+    }
   }
 }
