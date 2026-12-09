@@ -48,6 +48,11 @@ const ACCOUNT_TOKEN_PREFIX = 'acct:';
 interface SeatState extends SeatInfo {
   /** 断线时间，用于等待阶段清理座位 */
   disconnectedAt?: number;
+  /**
+   * 对局中「托管离开」：座位保留归属（playerId 不变），人已退回首页。
+   * 与手动托管不同：手动托管的人仍算在线，离开的人不算，房间可被全员托管回收。
+   */
+  parked?: boolean;
 }
 
 export interface ServerConfig {
@@ -160,9 +165,19 @@ class Room {
 
   broadcastRoom(): void {
     const room = this.snapshot();
+    const online = this.onlineHumanIds();
     for (const id of this.memberIds()) {
       const c = this.hub.clientById(id);
-      c?.send?.({ t: 'room', room, you: { seat: this.seatOf(id), isHost: id === this.hostId } });
+      c?.send?.({
+        t: 'room',
+        room,
+        you: {
+          seat: this.seatOf(id),
+          isHost: id === this.hostId,
+          // 服务端权威判断：只有一位在线人类且就是自己时，离开会直接解散房间
+          lastOnline: online.length === 1 && online[0] === id,
+        },
+      });
     }
   }
 
@@ -194,8 +209,21 @@ class Room {
     for (const id of this.memberIds()) this.sendGame(id);
   }
 
+  /**
+   * 在线人类：连接仍然打开，且不是「托管离开」的座位。
+   * 托管离开的人虽然 WebSocket 可能还连着，但已退回首页，不算在线——
+   * 否则空房永远不会被回收，别人也永远不是「最后一位在线玩家」。
+   */
+  onlineHumanIds(): string[] {
+    return this.memberIds().filter((id) => {
+      if (!this.hub.clientById(id)?.send) return false;
+      const seat = this.seatOf(id);
+      return seat === null || !this.seats[seat].parked;
+    });
+  }
+
   hasOnlineHumans(): boolean {
-    return this.memberIds().some((id) => !!this.hub.clientById(id)?.send);
+    return this.onlineHumanIds().length > 0;
   }
 
   start(): string | null {
@@ -412,6 +440,16 @@ export class Hub {
           const empty = r.status === 'waiting' ? r.seats.findIndex((s) => s.kind === 'empty') : -1;
           if (empty >= 0) r.seats[empty] = humanSeat(c);
           else r.spectators.add(c.id);
+        } else {
+          // 回到房间：恢复在线状态；若座位还处于托管，保留 auto，等玩家点「接管」再取消
+          const back = r.seatOf(c.id);
+          if (back !== null) {
+            r.seats[back].connected = true;
+            delete r.seats[back].disconnectedAt;
+            r.seats[back].parked = false;
+            r.table?.setConnected(back, true);
+            this.config.log?.('[room] rejoined', r.code, back, c.name);
+          }
         }
         r.lastActive = Date.now();
         r.broadcastRoom();
@@ -421,7 +459,11 @@ export class Hub {
         return;
       }
       case 'leave': {
-        if (room) this.leave(c, room);
+        // 托管离开后 c.roomCode 已清空，但仍可能占着一个座位；按成员身份找到房间再释放
+        const target =
+          room ??
+          [...this.rooms.values()].find((r) => r.seatOf(c.id) !== null || r.spectators.has(c.id));
+        if (target) this.leave(c, target);
         c.send?.({ t: 'left' });
         return;
       }
@@ -511,8 +553,30 @@ export class Hub {
       }
       case 'auto': {
         if (seat === null) return;
-        room.seats[seat].auto = !!msg.on;
-        room.table?.setAuto(seat, !!msg.on);
+        const on = !!msg.on;
+        // 对局中的「托管离开」：座位保留归属、进入托管，人退回首页。
+        // park 只在显式请求且对局进行中生效；等待阶段的离开仍走 leave（释放座位）。
+        const park = on && msg.park === true && room.status === 'playing';
+        room.seats[seat].auto = on;
+        room.table?.setAuto(seat, on);
+        if (park) {
+          room.seats[seat].connected = false;
+          room.seats[seat].disconnectedAt = Date.now();
+          room.seats[seat].parked = true;
+          room.table?.setConnected(seat, false);
+          // 不再把这条连接算作「在房间里」：重连不会自动回房，回房走首页的 join
+          if (c.roomCode === room.code) c.roomCode = null;
+          this.config.log?.('[room] parked', room.code, seat, c.name);
+          room.broadcastRoom();
+          this.dismissIfAbandoned(room);
+          return;
+        }
+        if (!on) {
+          room.seats[seat].parked = false;
+          room.seats[seat].connected = !!c.send;
+          delete room.seats[seat].disconnectedAt;
+          room.table?.setConnected(seat, true);
+        }
         room.broadcastRoom();
         return;
       }
@@ -574,12 +638,33 @@ export class Hub {
     }
   }
 
+  /**
+   * 无人在线时的回收判断：全员「托管离开」或没有人类座位 → 立即解散；
+   * 有掉线但未托管的人类座位 → 不在这里回收，交给 roomIdleMs 宽限。
+   * 返回是否已解散房间。
+   */
+  private dismissIfAbandoned(room: Room): boolean {
+    if (room.hasOnlineHumans()) return false;
+    const humans = room.seats.filter((s) => s.kind === 'human');
+    if (humans.length > 0 && !humans.every((s) => s.parked === true)) return false;
+    this.config.log?.(
+      '[room] dismissed',
+      room.code,
+      humans.length === 0 ? 'no humans' : 'all parked',
+    );
+    this.removeRoom(room);
+    return true;
+  }
+
   private removeRoom(room: Room): void {
     room.dispose();
     this.rooms.delete(room.code);
     for (const id of room.memberIds()) {
       const c = this.clientById(id);
-      if (c && c.roomCode === room.code) c.roomCode = null;
+      if (!c) continue;
+      if (c.roomCode === room.code) c.roomCode = null;
+      // 通知仍在连接上的成员（例如托管回首页的人）：房间已回收，本地「最近房间」会失效
+      c.send?.({ t: 'left', roomDismissed: true });
     }
     this.config.log?.('[room] removed', room.code);
   }
@@ -600,6 +685,8 @@ export class Hub {
       if (room.status !== 'playing') {
         let changed = false;
         room.seats.forEach((s, i) => {
+          // 托管离开的座位保留，不能被等待阶段的断线宽限清掉
+          if (s.kind === 'human' && s.parked) return;
           if (
             s.kind === 'human' &&
             s.connected === false &&
@@ -618,9 +705,13 @@ export class Hub {
           room.broadcastRoom();
         }
       }
-      if (!room.hasOnlineHumans() && now - room.lastActive > this.config.roomIdleMs)
-        this.removeRoom(room);
-      else if (room.hasOnlineHumans()) room.lastActive = Math.max(room.lastActive, now - 1);
+      if (room.hasOnlineHumans()) {
+        room.lastActive = Math.max(room.lastActive, now - 1);
+        continue;
+      }
+      // 无在线人类：全员主动托管 → 立即回收；有人只是掉线 → 仍走 roomIdleMs 宽限
+      if (this.dismissIfAbandoned(room)) continue;
+      if (now - room.lastActive > this.config.roomIdleMs) this.removeRoom(room);
     }
     for (const c of [...this.clientsById.values()]) {
       if (!c.send && !c.roomCode && now - c.lastSeen > 24 * 3600_000) {

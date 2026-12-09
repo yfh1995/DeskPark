@@ -4,12 +4,13 @@ import { Bot, Check, ChevronLeft, Copy, Crown, Link2, Plus, UserMinus, X } from 
 import { Suspense, useEffect, useState } from 'react';
 import { ChatPanel } from '../components/Chat';
 import { Avatar } from '../components/Seat';
-import { Button, IconButton } from '../components/ui';
+import { Button, IconButton, toast } from '../components/ui';
 import { getGameUI } from '../games';
 import { useOnlineController } from '../lib/controller';
 import { online, useOnline } from '../lib/online';
 import { copyText } from '../lib/platform';
 import { navigate, roomLink } from '../lib/router';
+import { lastRoom } from '../lib/store';
 import { OptionsForm, PlayerCountField } from './SetupSheet';
 import { TableShell } from './TableShell';
 import './room.css';
@@ -46,6 +47,8 @@ export function OnlineRoom({ code }: { code: string }) {
   const net = useOnline();
   const ctl = useOnlineController();
   const creating = code === 'NEW';
+  const room = net.room && (creating || net.room.code === code) ? net.room : null;
+  const notFound = !room && net.error && /不存在/.test(net.error.message);
 
   useEffect(() => {
     online.connect();
@@ -56,8 +59,22 @@ export function OnlineRoom({ code }: { code: string }) {
     if (creating && net.room) navigate(`/room/${net.room.code}`, true);
   }, [creating, net.room]);
 
-  const room = net.room && (creating || net.room.code === code) ? net.room : null;
-  const notFound = !room && net.error && /不存在/.test(net.error.message);
+  // 记下最近进入的房间，供首页「回到房间」使用
+  const roomCode = room?.code;
+  const roomGameId = room?.gameId;
+  useEffect(() => {
+    if (!roomCode || !roomGameId) return;
+    lastRoom.set({ value: { code: roomCode, gameId: roomGameId, at: Date.now() } });
+  }, [roomCode, roomGameId]);
+
+  // 房间已解散：提示并清掉本地「最近房间」记录
+  useEffect(() => {
+    if (!notFound) return;
+    if (lastRoom.get().value?.code === code) {
+      lastRoom.set({ value: null });
+      toast('房间已解散');
+    }
+  }, [notFound, code]);
 
   if (!room) {
     return (
@@ -126,6 +143,7 @@ function WaitingRoom() {
   };
 
   const leave = () => {
+    lastRoom.set({ value: null });
     online.send({ t: 'leave' });
     navigate('/');
   };

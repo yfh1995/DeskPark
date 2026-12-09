@@ -19,7 +19,7 @@ export interface OnlineState {
   status: OnlineStatus;
   playerId: string | null;
   room: RoomSnapshot | null;
-  you: { seat: number | null; isHost: boolean } | null;
+  you: { seat: number | null; isHost: boolean; lastOnline?: boolean } | null;
   game: GameMessage | null;
   /** 服务器时间 - 本地时间 */
   clockOffset: number;
