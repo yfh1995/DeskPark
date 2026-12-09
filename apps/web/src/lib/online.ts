@@ -170,6 +170,12 @@ class OnlineClient {
     this.patch({ room: null, you: null, game: null, chat: [] });
   }
 
+  /** 消费「房间已解散」通知：首页提示过之后清掉，避免下次进首页再提示一次 */
+  clearDismissed(): void {
+    if (this.state.roomDismissedAt === null) return;
+    this.patch({ roomDismissedAt: null });
+  }
+
   private onMessage(m: ServerMessage) {
     switch (m.t) {
       case 'welcome':
@@ -183,6 +189,8 @@ class OnlineClient {
           you: m.you,
           game: sameMatch ? this.state.game : null,
           chat: sameRoom ? this.state.chat : [],
+          // 又回到某个房间了：之前的「房间已解散」通知作废
+          roomDismissedAt: null,
         });
         break;
       }
