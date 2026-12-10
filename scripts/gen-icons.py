@@ -1,30 +1,35 @@
 #!/usr/bin/env python3
-"""生成闲亭 DeskPark 的图标 PNG（64 / 256），只用 Python 标准库。
+"""生成闲亭 DeskPark 的图标 PNG（64 / 256 / 180），只用 Python 标准库。
 
 为什么手写 PNG：本机（fnOS 设备）没有 Pillow、ImageMagick、rsvg-convert、inkscape，
-只有 python3 与 ffmpeg。zlib + struct 就能写出标准 RGBA PNG，4x 超采样后按块平均
-降采样即可得到平滑边缘，零外部依赖、可重复构建。
+只有 python3 与 ffmpeg。zlib + struct 就能读写标准 RGBA PNG，零外部依赖、可重复构建。
 
-画法：深墨绿圆角底 + 米白麻将牌 + 牌顶亭台屋檐折线 + 牌面朱红「中」（环 + 竖笔）
-——「闲亭」+「崇州断卡钩（麻将）」两个意象压在一张牌上。
+两条渲染路径（同一入口，一次跑完重建全部产物）：
+
+1. **fnOS 应用图标 —— 以位图源图为准**（用户提供的美术稿，脚本不再「画」它）：
+       源图 fnos/deskpark/icon-source.png（128x128 RGBA，圆角方底 + 米白亭子剪影）
+       → 256x256  2x 双线性放大（预乘 alpha，边缘 2px 平滑过渡，无阶梯）
+       → 64x64    2x2 面积平均（直接从 128 降采样，不从 256 再缩）
+   源图缺失 / 不是正方形 / 尺寸不是 128 时**硬失败**，绝不退回旧的手绘设计。
+   产物：
+       fnos/deskpark/ICON.PNG                  64x64
+       fnos/deskpark/ICON_256.PNG              256x256
+       fnos/deskpark/app/ui/images/icon-64.png 64x64
+       fnos/deskpark/app/ui/images/icon-256.png 256x256
+
+2. **iOS 主屏幕图标 —— 仍是程序化绘制**（`sample_color()` / `render()` 那条旧路径）：
+       apps/web/public/apple-touch-icon.png    180x180  不透明、无圆角、alpha 恒 255
+   画法：深墨绿圆角底 + 米白麻将牌 + 牌顶亭台屋檐折线 + 牌面朱红「中」。
+   iOS 会把透明像素填成黑角、还会用自带圆角二次裁切，所以这一张必须满铺不透明；
+   它跟飞牛图标是两件事，视觉上不联动。
 
 用法（仓库根目录执行）：
     python3 scripts/gen-icons.py
-
-产物（固定 5 个，尺寸不对就是失败）：
-    fnos/deskpark/ICON.PNG                  64x64
-    fnos/deskpark/ICON_256.PNG              256x256
-    fnos/deskpark/app/ui/images/icon-64.png 64x64
-    fnos/deskpark/app/ui/images/icon-256.png 256x256
-    apps/web/public/apple-touch-icon.png    180x180  （不透明，见下）
-
-前 4 个走 `render()`：圆角底板、四角透明，给 favicon / fnOS 应用图标用。
-第 5 个走 `render_opaque()`：底色 #1f5c4f 满铺到整幅画布、不加圆角、alpha 恒 255
-——iOS「添加到主屏幕」会把透明像素填成黑角，圆角则由 iOS 自己的遮罩裁切。
 """
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 import sys
@@ -301,21 +306,272 @@ def write_png(path: str, size: int, rgba: bytes) -> None:
     print(f"  {path}  {size}x{size}  {len(png)} bytes")
 
 
+# ---------------------------------------------------------------- 位图源图 → fnOS 图标
+#
+# 飞牛的四个应用图标以用户提供的美术稿为唯一事实来源，脚本不再「画」它们。
+# 为什么不用 ffmpeg 做缩放：本脚本必须在没有 ffmpeg 的机器上也能跑（纯标准库
+# 是设计前提），ffmpeg 只能当本地对照工具，不能进依赖。
+
+SOURCE_REL = os.path.join("fnos", "deskpark", "icon-source.png")
+SOURCE_SIZE = 128  # 源图必须是 128x128：64 正好 2:1 面积平均、256 正好 2x 放大
+
+
+def read_png_rgba(path: str) -> tuple[int, int, bytes]:
+    """读 8bit、非隔行的 PNG，返回 (宽, 高, 直通 RGBA 字节)。
+
+    支持 colortype 6（RGBA）与 2（RGB），滤波类型 0-4 全部实现——用户给的美术稿
+    不一定像本脚本自己写出的 PNG 那样「无滤波」。这不是通用 PNG 解码器：
+    调色板/灰度/16bit/隔行都会明确报错，绝不猜。
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path} 不是 PNG")
+    pos = 8
+    idat = bytearray()
+    width = height = depth = ctype = interlace = -1
+    while pos < len(data):
+        (length,) = struct.unpack(">I", data[pos:pos + 4])
+        kind = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, ctype, _comp, _filt, interlace = struct.unpack(">IIBBBBB", body[:13])
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+        pos += 12 + length
+    if depth != 8:
+        raise ValueError(f"{path}: 只支持 8bit，实际 {depth}")
+    if interlace != 0:
+        raise ValueError(f"{path}: 不支持隔行 PNG")
+    if ctype not in (2, 6):
+        raise ValueError(f"{path}: 只支持 colortype 2/6，实际 {ctype}")
+
+    ch = 4 if ctype == 6 else 3
+    stride = width * ch
+    raw = zlib.decompress(bytes(idat))
+    lines = bytearray(width * height * ch)
+    prev = bytearray(stride)
+    for y in range(height):
+        ft = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        if ft == 1:  # Sub
+            for i in range(ch, stride):
+                line[i] = (line[i] + line[i - ch]) & 0xFF
+        elif ft == 2:  # Up
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif ft == 3:  # Average
+            for i in range(stride):
+                left = line[i - ch] if i >= ch else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:  # Paeth
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                b = prev[i]
+                c = prev[i - ch] if i >= ch else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        elif ft != 0:
+            raise ValueError(f"{path}: 第 {y} 行滤波类型 {ft} 非法")
+        lines[y * stride:(y + 1) * stride] = line
+        prev = line
+
+    if ch == 4:
+        return width, height, bytes(lines)
+    rgba = bytearray(width * height * 4)
+    for i in range(width * height):
+        rgba[i * 4:i * 4 + 3] = lines[i * 3:i * 3 + 3]
+        rgba[i * 4 + 3] = 255
+    return width, height, bytes(rgba)
+
+
+def _premultiply(w: int, h: int, rgba: bytes):
+    """直通 RGBA -> 预乘浮点平面（0..1）。
+
+    重采样必须在预乘空间做：源图全透明像素的 RGB 是 (0,0,0)，直接对 RGB 通道求
+    平均会把黑边混进边缘（64px 下肉眼可见的「脏边」）。
+    """
+    n = w * h
+    pr = [0.0] * n
+    pg = [0.0] * n
+    pb = [0.0] * n
+    pa = [0.0] * n
+    for i in range(n):
+        a = rgba[i * 4 + 3] / 255.0
+        pr[i] = rgba[i * 4] / 255.0 * a
+        pg[i] = rgba[i * 4 + 1] / 255.0 * a
+        pb[i] = rgba[i * 4 + 2] / 255.0 * a
+        pa[i] = a
+    return pr, pg, pb, pa
+
+
+def _unpremultiply(n: int, pr, pg, pb, pa) -> bytes:
+    """预乘浮点平面 -> 直通 RGBA 字节（四舍五入，alpha=0 时 RGB 写 0）。"""
+    out = bytearray(n * 4)
+    for i in range(n):
+        a = pa[i]
+        if a > 0.0:
+            out[i * 4] = int(max(0.0, min(1.0, pr[i] / a)) * 255 + 0.5)
+            out[i * 4 + 1] = int(max(0.0, min(1.0, pg[i] / a)) * 255 + 0.5)
+            out[i * 4 + 2] = int(max(0.0, min(1.0, pb[i] / a)) * 255 + 0.5)
+            out[i * 4 + 3] = int(min(1.0, a) * 255 + 0.5)
+    return bytes(out)
+
+
+def _box_downsample(planes, sw: int, sh: int, factor: int):
+    """整数倍面积平均降采样（factor:2 => 每个目标像素取 2x2 个源像素的均值）。"""
+    pr, pg, pb, pa = planes
+    dw, dh = sw // factor, sh // factor
+    opr = [0.0] * (dw * dh)
+    opg = [0.0] * (dw * dh)
+    opb = [0.0] * (dw * dh)
+    opa = [0.0] * (dw * dh)
+    inv = 1.0 / (factor * factor)
+    for y in range(dh):
+        for x in range(dw):
+            sr = sg = sb = sa = 0.0
+            for sy in range(factor):
+                row = (y * factor + sy) * sw + x * factor
+                for sx in range(factor):
+                    i = row + sx
+                    sr += pr[i]
+                    sg += pg[i]
+                    sb += pb[i]
+                    sa += pa[i]
+            o = y * dw + x
+            opr[o] = sr * inv
+            opg[o] = sg * inv
+            opb[o] = sb * inv
+            opa[o] = sa * inv
+    return dw, dh, (opr, opg, opb, opa)
+
+
+def _bilinear_upsample(planes, sw: int, sh: int, factor: int):
+    """整数倍双线性放大（像素中心对齐，边缘复制）。
+
+    为什么是双线性而不是最近邻：最近邻在 2x 下把源图的 1px 抗锯齿台阶原样放大成
+    2px 硬块，飞檐斜边会出现明显锯齿；双线性在预乘空间插值，斜边过渡保持 2px 线性
+    渐变，既不糊过头也没有阶梯。
+    """
+    pr, pg, pb, pa = planes
+    dw, dh = sw * factor, sh * factor
+    opr = [0.0] * (dw * dh)
+    opg = [0.0] * (dw * dh)
+    opb = [0.0] * (dw * dh)
+    opa = [0.0] * (dw * dh)
+
+    def taps(d: int, s: int):
+        """目标坐标 d 的源坐标（像素中心对齐）与两个整数索引 + 权重。"""
+        pos = (d + 0.5) * s / (s * factor) - 0.5
+        i0 = math.floor(pos)
+        frac = pos - i0
+        a = i0 if i0 < 0 else (s - 1 if i0 > s - 1 else i0)
+        b = i0 + 1
+        b = 0 if b < 0 else (s - 1 if b > s - 1 else b)
+        return a, b, frac
+
+    for y in range(dh):
+        y0, y1, fy = taps(y, sh)
+        for x in range(dw):
+            x0, x1, fx = taps(x, sw)
+            w00 = (1 - fx) * (1 - fy)
+            w10 = fx * (1 - fy)
+            w01 = (1 - fx) * fy
+            w11 = fx * fy
+            i00 = y0 * sw + x0
+            i10 = y0 * sw + x1
+            i01 = y1 * sw + x0
+            i11 = y1 * sw + x1
+            o = y * dw + x
+            opr[o] = pr[i00] * w00 + pr[i10] * w10 + pr[i01] * w01 + pr[i11] * w11
+            opg[o] = pg[i00] * w00 + pg[i10] * w10 + pg[i01] * w01 + pg[i11] * w11
+            opb[o] = pb[i00] * w00 + pb[i10] * w10 + pb[i01] * w01 + pb[i11] * w11
+            opa[o] = pa[i00] * w00 + pa[i10] * w10 + pa[i01] * w01 + pa[i11] * w11
+    return dw, dh, (opr, opg, opb, opa)
+
+
+def load_source(path: str):
+    """读入并校验源图，返回 (宽, 高, 预乘平面)。任何不合规都抛异常（调用方打印后退出）。"""
+    w, h, rgba = read_png_rgba(path)
+    if w != h:
+        raise ValueError(f"{path}: 源图必须是正方形，实际 {w}x{h}")
+    if w != SOURCE_SIZE:
+        raise ValueError(f"{path}: 源图必须是 {SOURCE_SIZE}x{SOURCE_SIZE}，实际 {w}x{h}"
+                         "（64 走 2:1 面积平均、256 走 2x 放大的前提）")
+    return w, h, _premultiply(w, h, rgba)
+
+
+def derive_icon(source, size: int) -> bytes:
+    """从源图派生 size x size 的 RGBA 像素。
+
+    size < 源：整数倍面积平均（2:1 时正好是 2x2 均值，最干净，不从中间尺寸再缩）；
+    size > 源：整数倍双线性放大。
+    """
+    sw, sh, planes = source
+    if sw % size == 0:
+        f = sw // size
+        dw, dh, out = _box_downsample(planes, sw, sh, f)
+    elif size % sw == 0:
+        f = size // sw
+        dw, dh, out = _bilinear_upsample(planes, sw, sh, f)
+    else:
+        raise ValueError(f"源图 {sw} 与目标 {size} 不是整数倍关系，本脚本不做任意比例缩放")
+    assert (dw, dh) == (size, size)
+    return _unpremultiply(size * size, *out)
+
+
+def verify_translucent_png(path: str, size: int) -> None:
+    """自证：尺寸正确、四角 alpha 近 0（保留圆角）、不是直角满铺方图、有过渡带。"""
+    w, h, rgba = read_png_rgba(path)
+    assert (w, h) == (size, size), f"{path}: 尺寸 {w}x{h} != {size}x{size}"
+
+    def alpha(x: int, y: int) -> int:
+        return rgba[(y * w + x) * 4 + 3]
+
+    corners = [alpha(0, 0), alpha(w - 1, 0), alpha(0, h - 1), alpha(w - 1, h - 1)]
+    assert max(corners) <= 8, f"{path}: 四角 alpha {corners} 应接近 0（圆角透明）"
+    # 顶部中间列必然不透明：证明四角透明是圆角裁出来的，不是整图缩小/留白
+    assert alpha(w // 2, 0) >= 250, f"{path}: 顶边中点 alpha={alpha(w // 2, 0)} < 250"
+    # 沿对角方向从 (0,0) 走到顶边中点，必须出现「透明 -> 半透明 -> 不透明」过渡带
+    ramp = [alpha(i, 0) for i in range(0, w // 2 + 1)]
+    assert any(0 < a < 250 for a in ramp), f"{path}: 缺 alpha 过渡带（像是硬边方图）"
+    print(f"    corners alpha {corners}  top-mid alpha {alpha(w // 2, 0)}  "
+          f"ramp {[a for a in ramp if a > 0][:6]}…")
+
+
 def main() -> int:
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     proj = os.path.join(root, "fnos", "deskpark")
+    source_path = os.path.join(root, SOURCE_REL)
+
+    # 源图先校验、先失败：绝不能在本脚本里悄悄退回旧的手绘 fnOS 图标。
+    try:
+        source = load_source(source_path)
+    except (OSError, ValueError) as exc:
+        print(f"错误：无法使用图标源图 {SOURCE_REL}：{exc}", file=sys.stderr)
+        print("飞牛图标以该位图为唯一事实来源（本脚本不再程序化绘制它）。"
+              "请把用户提供的 128x128 RGBA 美术稿放到该路径后重跑。", file=sys.stderr)
+        return 2
+    print(f"图标源图：{SOURCE_REL}  {source[0]}x{source[1]} RGBA")
+
     targets = [
         (os.path.join(proj, "ICON.PNG"), 64),
         (os.path.join(proj, "ICON_256.PNG"), 256),
         (os.path.join(proj, "app", "ui", "images", "icon-64.png"), 64),
         (os.path.join(proj, "app", "ui", "images", "icon-256.png"), 256),
     ]
-    print("生成图标：")
+    print("生成飞牛图标（源图派生）：")
     cache: dict[int, bytes] = {}
     for path, size in targets:
         if size not in cache:
-            cache[size] = render(size)
+            cache[size] = derive_icon(source, size)
         write_png(path, size, cache[size])
+    verify_translucent_png(targets[0][0], 64)
+    verify_translucent_png(targets[1][0], 256)
 
     # iOS「添加到主屏幕」图标：必须不透明、不带圆角（圆角由 iOS 遮罩负责）。
     # 引用它的地方是 apps/web/index.html 的 <link rel="apple-touch-icon" sizes="180x180">。
