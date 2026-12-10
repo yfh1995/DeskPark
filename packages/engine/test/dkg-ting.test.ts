@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { dkg as dk, dkgGame as def, mj } from '../src';
+import { dkg as dk, dkgGame as def, mj, Rng } from '../src';
 
 /**
  * 查叫（听牌判定）穷举对拍与回归。
  *
  * 口径（测试里逐条写死，实现不得偏离）：
  * 1. 听牌 = 暗手再进一张就能凑成「3 面子 + 1 将」（副露按 3 - 副露数 折算）；
- * 2. 死叫不算听牌：某牌种全场可见 4 张（含自己暗手、自己副露/牌河）时该门不算听；
+ * 2. 死叫（某牌种全场可见 4 张，含自己暗手、自己副露/牌河）**仍算听牌**，按牌形判听、
+ *    不赔（用户 12-10 拍板 A）；活听数只用于机器人出牌决策（`bot.ts`），与查叫无关；
  * 3. 5 对（无副露 10 张、每种都成对）不算听牌，即使它能靠标准 3 面子 + 将 成和（Q12）。
  *
  * 朴素参考实现（对拍基准）：不看番、不看 `skeleton`，只做「试加一张 + `isStandardWin`」，
- * 再按上面第 2、3 条口径单独剔除。**不以 `evaluateHand` 的 skeleton 作为听牌依据**——
+ * 再按上面第 3 条口径单独剔除。**不以 `evaluateHand` 的 skeleton 作为听牌依据**——
  * 一手 11 张恰好「5 对 + 1 单」的和牌与标准形可以同时成立（#50 起 `evaluateHand`
  * 对两条路径都算番取高者，`skeleton` 只是「中选哪条路径」的标记）；旧实现无条件走
  * 请胡分支（`skeleton: 'qing'`），要求 `skeleton === 'standard'` 就把它整门丢掉（#49 的错判根因）。
@@ -34,6 +35,16 @@ function tilesOf(c: readonly number[]): mj.Tile[] {
   const out: mj.Tile[] = [];
   for (let k = FIRST; k <= LAST; k++) for (let n = 0; n < c[k]; n++) out.push(tileOfKind(k, n));
   return out;
+}
+
+/** '123s 99s 123p 89p' 这样的牌谱 → 计数（条 9..17、筒 18..26） */
+function countsOf(spec: string): number[] {
+  const c = new Array<number>(KINDS).fill(0);
+  for (const m of spec.matchAll(/(\d+)([sp])/g)) {
+    const suit = m[2] === 's' ? 1 : 2;
+    for (const ch of m[1]) c[suit * 9 + Number(ch) - 1] += 1;
+  }
+  return c;
 }
 
 function meldOf(type: 'pung' | 'kong', kind: number): dk.DkgMeld {
@@ -162,8 +173,6 @@ interface Tally {
 }
 
 interface CheckOpts {
-  /** 副露与暗手合计不能超过 4 张 */
-  allowed?: (counts: number[]) => boolean;
   /** 无副露时按「条 ↔ 筒」对称只跑一半手牌，另一半由对称性覆盖 */
   symmetry?: boolean;
   /** 是否逐门核对「最小番」（副露场景只看听牌门，省时间） */
@@ -172,19 +181,18 @@ interface CheckOpts {
 
 /**
  * 对拍一个「暗手 + 副露」空间：waits 由和牌反推得到（覆盖全部应听手牌）。
+ *
+ * 参考实现只按**牌形**判听（#51：死叫也算听牌，用户 12-10 拍板 A），因此这里不按
+ * 「副露 + 手牌 ≤ 4 张」剔除——某门场上已经绝张、甚至副露吃掉 4 张后只剩「形上」能等，
+ * 都算听。可见张数只服务机器人出牌决策（`bot.ts`）与界面展示。
  */
 function crossCheck(wins: number[][], melds: dk.DkgMeld[], opts: CheckOpts = {}): Tally {
-  const allowed = opts.allowed ?? (() => true);
   const hands = new Map<number, { counts: number[]; waits: Set<number> }>();
   for (const win of wins) {
-    // 副露 + 暗手合计不能超过 4 张：这一步必须按「和牌计数」判，不能只判抽掉一张后的
-    // 暗手——副露是 3/4 张同门时，等那张牌的听法物理上不存在，参考实现要剔除。
-    if (!allowed(win)) continue;
     for (let k = FIRST; k <= LAST; k++) {
       if (win[k] === 0) continue;
       const h = [...win];
       h[k]--;
-      if (!allowed(h)) continue;
       const key = numKey(h);
       let rec = hands.get(key);
       if (!rec) {
@@ -270,19 +278,15 @@ describe('dkg 查叫：0 副露穷举对拍', () => {
 });
 
 describe('dkg 查叫：副露（碰/杠）对拍', () => {
-  // 副露只通过「副露数量」与「可见张数」参与判定，因此按 1/5/9 三个位置 × 条/筒 ×
-  // 碰/杠 取代表面；杠比碰多一张可见张，死叫边界不同，必须两种都跑。
+  // 副露只通过「副露数量」参与判定（张数折算）；可见张数不再参与查叫（#51），
+  // 因此碰/杠的区别只剩暗手张数不同，两种都跑。
   const MELD_KINDS = [9, 13, 17, 18, 22, 26];
 
   for (const kind of MELD_KINDS) {
     for (const type of ['pung', 'kong'] as const) {
-      const n = type === 'kong' ? 4 : 3;
       it(`1 副露（${type} ${kind}）全部 7 张暗手判听正确`, () => {
         const melds = [meldOf(type, kind)];
-        const t = crossCheck(winningCounts(2), melds, {
-          allowed: (h) => h[kind] + n <= 4,
-          fanCheck: false,
-        });
+        const t = crossCheck(winningCounts(2), melds, { fanCheck: false });
         expect(t.cases).toBeGreaterThan(10000);
         expect(t.mismatches).toEqual([]);
       }, 120_000);
@@ -291,20 +295,14 @@ describe('dkg 查叫：副露（碰/杠）对拍', () => {
 
   it('2 副露（4 张暗手）对拍', () => {
     const melds = [meldOf('pung', 9), meldOf('kong', 26)];
-    const t = crossCheck(winningCounts(1), melds, {
-      allowed: (h) => h[9] + 3 <= 4 && h[26] + 4 <= 4,
-      fanCheck: false,
-    });
+    const t = crossCheck(winningCounts(1), melds, { fanCheck: false });
     expect(t.cases).toBeGreaterThan(100);
     expect(t.mismatches).toEqual([]);
   }, 120_000);
 
   it('3 副露（单张等将）对拍', () => {
     const melds = [meldOf('pung', 9), meldOf('pung', 13), meldOf('kong', 26)];
-    const t = crossCheck(winningCounts(0), melds, {
-      allowed: (h) => h[9] + 3 <= 4 && h[13] + 3 <= 4 && h[26] + 4 <= 4,
-      fanCheck: false,
-    });
+    const t = crossCheck(winningCounts(0), melds, { fanCheck: false });
     expect(t.cases).toBeGreaterThan(10);
     expect(t.mismatches).toEqual([]);
   }, 120_000);
@@ -314,15 +312,6 @@ describe('dkg 查叫：用户报的错判场景（带幺听 7 筒）', () => {
   // 111s 99s 7p 88p 99p：进 7p 成 111s + 99s + 789p + 789p（带幺 3 番）
   // 但这手 11 张同时是「5 对 + 1 单」（11s/99s/77p/88p/99p + 单 1s），
   // 旧实现走请胡分支 → skeleton: 'qing' → 整门听牌被丢掉 → 判未听。
-  function countsOf(spec: string): number[] {
-    const c = new Array<number>(KINDS).fill(0);
-    for (const m of spec.matchAll(/(\d+)([sp])/g)) {
-      const suit = m[2] === 's' ? 1 : 2; // 条 9..17、筒 18..26
-      for (const ch of m[1]) c[suit * 9 + Number(ch) - 1] += 1;
-    }
-    return c;
-  }
-
   it('听 7 筒判听（kind = 7 筒）', () => {
     const state = stateWith(tilesOf(countsOf('111s 99s 7p 88p 99p')));
     const t = dk.tingMinFan(state, 0);
@@ -348,6 +337,37 @@ describe('dkg 查叫：用户报的错判场景（带幺听 7 筒）', () => {
     expect(tax.every((e) => e.from !== 0)).toBe(true); // 0 号位不再是赔钱方
     expect(notReady).toEqual([1, 2]);
   });
+
+  // #51（用户 12-10 拍板 A）：死叫不改变查叫结论——只要牌形是听的就算听，不赔。
+  // 这手牌就是用户实报的 `123s 99s 123p 89p`，唯一听门 7 筒全场 4 张全现。
+  function deadWaitState(): dk.DkgState {
+    const s = stateWith(tilesOf(countsOf('123s 99s 123p 89p')), {
+      river: [tileOfKind(24, 3)], // 自己牌河 1 张 7 筒
+    });
+    s.players[1].melds = [meldOf('pung', 24)]; // 对手碰 7 筒 3 张
+    return s;
+  }
+
+  it('死叫也算听牌：7 筒 4 张全现仍判听，fan 按牌形算 3', () => {
+    const s = deadWaitState();
+    expect(dk.visibleCounts(s, 0)[24]).toBe(4); // 确认真的是死叫
+    const t = dk.tingMinFan(s, 0);
+    expect(t).not.toBeNull();
+    expect(t!.kind).toBe(24);
+    expect(t!.fan).toBe(3);
+    expect(t!.items.map((i) => i.id)).toContain('daiyao');
+  });
+
+  it('settle 把死叫听牌列入 ting，不再按未听赔付', () => {
+    const s = deadWaitState();
+    s.players[1].hand = tilesOf(countsOf('1s 4s 9s 2p 5p 8p 1p 4p 9p 3s'));
+    s.players[2].hand = tilesOf(countsOf('1s 1s 3p 5p 8p 2p 4p 6p 1p 9p'));
+    const { ting, notReady } = dk._settle(s);
+    expect(ting.map((t) => t.seat)).toContain(0);
+    expect(notReady).not.toContain(0);
+    const tax = s.ledger.filter((e) => e.clause === 'tax.chajiao');
+    expect(tax.every((e) => e.from !== 0)).toBe(true); // 0 号位不再是赔钱方
+  });
 });
 
 describe('dkg 查叫：口径断言', () => {
@@ -362,28 +382,33 @@ describe('dkg 查叫：口径断言', () => {
     expect(dk.tingMinFan(stateWith(tilesOf(c)), 0)).toBeNull();
   });
 
-  it('死叫不算听牌：4 张全可见时判未听，剩 1 张时判听', () => {
+  it('死叫也算听牌：可见 3 张、4 张都判听（12-10 拍板 A）', () => {
     // 123s 456s 789s + 7 筒：单等 7 筒 成将
     const c = new Array<number>(KINDS).fill(0);
     for (const k of [9, 10, 11, 12, 13, 14, 15, 16, 17, 24]) c[k]++;
 
-    // 牌河 2 张 7 筒 => 可见 3 张，还剩 1 张：算听
+    // 牌河 2 张 7 筒 => 可见 3 张：算听
     const few = [tileOfKind(24, 1), tileOfKind(24, 2)];
     const ok = dk.tingMinFan(stateWith(tilesOf(c), { river: few }), 0);
     expect(ok).not.toBeNull();
     expect(ok!.kind).toBe(24);
 
-    // 牌河 3 张 7 筒 => 可见 4 张（含自己手上那张），死叫 => 未听
+    // 牌河 3 张 7 筒 => 可见 4 张（含自己手上那张），死叫：按牌形仍判听
     const all = [tileOfKind(24, 1), tileOfKind(24, 2), tileOfKind(24, 3)];
-    expect(dk.tingMinFan(stateWith(tilesOf(c), { river: all }), 0)).toBeNull();
+    const dead = dk.tingMinFan(stateWith(tilesOf(c), { river: all }), 0);
+    expect(dead).not.toBeNull();
+    expect(dead!.kind).toBe(24);
   });
 
-  it('暗杠的 4 张算可见：等自己杠牌的同门为死叫', () => {
+  it('暗杠的 4 张仍计入可见张数，但查叫按牌形判听（不再看死叫）', () => {
     // 杠 1s 4 张 + 456s 789s 1p：等 1p 成将，正常判听
     const melds = [meldOf('kong', 9)];
     const c = new Array<number>(KINDS).fill(0);
     for (const k of [12, 13, 14, 15, 16, 17, 18]) c[k]++;
-    const t = dk.tingMinFan(stateWith(tilesOf(c), { melds }), 0);
+    const st = stateWith(tilesOf(c), { melds });
+    // 暗杠 4 张照旧算「可见」（活听数 / 界面用），只是查叫不再据此剔除
+    expect(dk.visibleCounts(st, 0)[9]).toBe(4);
+    const t = dk.tingMinFan(st, 0);
     expect(t).not.toBeNull();
     expect(t!.kind).toBe(18);
   });
@@ -410,5 +435,41 @@ describe('dkg 查叫：口径断言', () => {
     const t = dk.tingMinFan(st, 0);
     expect(t).not.toBeNull();
     expect(t!.kind).toBe(24); // 丢回 9 条后仍单听 7 筒
+  });
+});
+
+// #51 的边界：查叫不再看死叫，但**机器人出牌决策**仍按活听数（`bot.ts` 的
+// `view.visible[k] < 4`）——机器人不该追已经绝张的听门。两件事必须分开验证。
+describe('dkg 机器人报胡：活听数仍排除死叫（与查叫口径分离）', () => {
+  // 123s 456p 99p 78s：听 6 条 / 9 条 两门（死一门时活听数 = 2 → 1）
+  function baoState(): dk.DkgState {
+    const s = stateWith(tilesOf(countsOf('123s 456p 99p 78s')));
+    s.phase = 'bao';
+    s.window = {
+      kind: 'bao',
+      required: [true, false, false],
+      decisions: [null, { type: 'pass' }, { type: 'pass' }],
+      options: [['bao', 'pass'], ['pass'], ['pass']],
+      mustHu: [false, false, false],
+      source: null,
+      tile: null,
+      afterKong: false,
+      timely: false,
+    };
+    return s;
+  }
+
+  it('两门都活时声明报胡', () => {
+    const s = baoState();
+    expect(def.bot(def.view(s, 0), 0, new Rng(1))).toEqual({ type: 'bao', declare: true });
+  });
+
+  it('一门死叫（9 条 4 张全现）时活听只剩 1 门，不声明报胡', () => {
+    const s = baoState();
+    s.players[1].river = [0, 1, 2, 3].map((i) => tileOfKind(17, i));
+    expect(dk.visibleCounts(s, 0)[17]).toBe(4); // 9 条确实是死叫
+    // 查叫这边仍然判听（牌形成立），机器人这边只剩 1 门活听 → 不报
+    expect(dk.tingMinFan(s, 0)).not.toBeNull();
+    expect(def.bot(def.view(s, 0), 0, new Rng(1))).toEqual({ type: 'bao', declare: false });
   });
 });
