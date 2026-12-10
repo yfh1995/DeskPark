@@ -902,18 +902,12 @@
 @media (orientation: portrait) and (max-width: 600px) {
   .dkg-board {
     grid-template-columns: 62px minmax(0, 1fr) 62px;
-    /* 顶部预留「横屏提示（含 6px 热区内边距）+ 信息胶囊（可能换行）」两段，避免互相遮挡 */
-    padding: 94px 6px 8px;
+    /* 顶部预留信息胶囊（可能换行）一行：横屏入口已合并进顶栏图标，不再为 rotate-tip 留第二段 */
+    padding: 66px 6px 8px;
     --rw: clamp(14px, min(2.25vw, 4.4vh), 26px);
   }
-  /* 竖屏时把横屏提示移到信息条上方的一行，避免与胶囊叠在一起。
-     padding 6px 撑出手机可点热区（16.5 → 28.5px 高），top 2px 补偿让文字仍在 8px 处 */
-  .dkg-board .rotate-tip {
-    top: 2px;
-    padding: 6px 8px;
-  }
   .dkg-info {
-    top: 34px;
+    top: 6px;
     left: 50%;
     translate: -50% 0;
     justify-content: center;

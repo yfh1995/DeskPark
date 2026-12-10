@@ -202,7 +202,7 @@ export function TableShell({
   const emotes = ctl.mode === 'online' ? net.emotes.filter((e) => Date.now() - e.at < 3500) : [];
 
   return (
-    <div className="table" data-felt={s.felt}>
+    <div className="table" data-felt={s.felt} data-game={ctl.def.meta.id}>
       <header className="table__top">
         <div className="table__top-left">
           <IconButton label="返回" onClick={onBack}>
