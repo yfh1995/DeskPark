@@ -75,15 +75,35 @@ export interface MeldShape {
   kind: number;
 }
 
-export interface HandValue {
-  /**
-   * 中选的骨架：请胡形与标准形同时成立时填**番高那条**（同番取标准形）。
-   * 为 `'qing'` 表示只能自摸声明请胡、不能点炮（定稿 §5.4）。
-   */
-  skeleton: 'standard' | 'qing';
-  /** 牌型 + 与拆法相关的加番（断幺九、钩、硬卡），不含过程番 */
+/** 一条和牌路径的番型拆解（不含过程番） */
+export interface FanPath {
   items: FanItem[];
   fan: number;
+}
+
+/** 和牌路径：标准形（3 面子 + 1 将）/ 请胡（5 对 + 1 张） */
+export type WinPath = 'standard' | 'qing';
+
+export interface HandValue {
+  /**
+   * 展示与查叫用的**最优路径**：番高者，同番取标准形。
+   * 它不代表「这手牌的身份」——`standard` / `qing` 两条路径是并存的选项，
+   * 能不能点炮只看 `standard`（见 `canClaimWin`）。
+   */
+  skeleton: 'standard' | 'qing';
+  /** 与 `skeleton` 同源：最优路径的番型与番数 */
+  items: FanItem[];
+  fan: number;
+  /**
+   * 标准形路径（3 面子 + 1 将）。非 null ⇒ 这手是普通和牌：可自摸胡、点炮、
+   * 抢杠、被接请，且一律按这条路径的番结算。
+   */
+  standard: FanPath | null;
+  /**
+   * 请胡路径（5 对 + 1 张、无副露）。非 null ⇒ 额外多出「请胡」这一项：
+   * 只能自摸声明，亮出多余那张，别人能接就必须接（定稿 §5.4）。
+   */
+  qing: FanPath | null;
 }
 
 export interface WinContext {
