@@ -2,7 +2,7 @@ import { Rng } from '../../core/rng';
 import type { Seat } from '../../core/types';
 import { countKinds, kindOf, sortTiles } from '../../mahjong/tiles';
 import type { Tile } from '../../mahjong/tiles';
-import { dkgWaits, setsNeeded, totalOf } from './rules';
+import { dkgWaits, isQingWait, setsNeeded, totalOf } from './rules';
 import { createDkgTiles } from './tiles';
 import { canRon, evaluateHand, scoreOf, scoreWin } from './scoring';
 import type {
@@ -683,7 +683,8 @@ export function visibleCounts(state: DkgState, viewer: Seat | null): number[] {
 
 /**
  * 查叫：未胡者的最小番（定稿 §5 口径「赔最小番」）。
- * 5 对（10 张）参与查叫但**不算听牌**（Q12），因此没有标准听牌就按无叫处理。
+ * 5 对（10 张）参与查叫但**不算听牌**（Q12），因此在枚举听牌前按口径直接剔除，
+ * 不依赖「`evaluateHand` 先返回 `skeleton: 'qing'`」这种副作用。
  */
 export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
   const p = state.players[seat];
@@ -693,11 +694,16 @@ export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
   if (target < 0) return null;
   let hand = p.hand;
   if (hand.length > target) {
-    const dropId = state.turn === seat ? state.drawnThisTurn : null;
+    // 只能丢掉「刚摸进的那张」。以前多一个 `state.turn === seat` 前置条件，且
+    // 拿不到 id 时用 `slice(0, target)` 按数组顺序截断——截断留下的是别的牌、
+    // 丢掉的是末尾那张，算出来的听牌是错的（流局结算可能停在别人的回合上）。
+    const drawn = state.drawnThisTurn;
+    const dropId = drawn !== null && hand.some((t) => t.id === drawn) ? drawn : null;
     hand = dropId !== null ? hand.filter((t) => t.id !== dropId) : hand.slice(0, target);
   }
   if (hand.length !== target) return null;
   const counts = countKinds(hand);
+  if (isQingWait(counts, melds)) return null; // Q12：5 对不算听牌
   const shapes = meldShapes(p);
   const visible = visibleCounts(state, seat);
   let best: TingEntry | null = null;
@@ -705,8 +711,12 @@ export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
     if (visible[k] >= 4) continue; // 死叫不算
     const c = [...counts];
     c[k]++;
+    // 这里**不能**要求 `v.skeleton === 'standard'`：一手 11 张恰好「5 对 + 1 单」
+    // 的和牌在 `evaluateHand` 里会先走请胡分支（skeleton: 'qing'），但它同时也
+    // 是标准 3 面子 + 将，玩家照样能靠这张牌成和（走请胡声明），所以算听牌。
+    // 番数仍取 `evaluateHand`（他实际能拿到的番，即请胡番），保证查叫赔率不虚高。
     const v = evaluateHand(c, shapes, { selfDrawn: false, winKind: k });
-    if (!v || v.skeleton !== 'standard') continue;
+    if (!v) continue;
     if (!best || v.fan < best.fan) best = { seat, kind: k, fan: v.fan, items: v.items };
   }
   return best;
