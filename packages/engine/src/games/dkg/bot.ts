@@ -41,13 +41,6 @@ export function dkgBot(view: DkgView, seat: Seat, rng: Rng): DkgAction {
     return { type: 'bao', declare: live >= 2 };
   }
 
-  if (L.qing) {
-    for (const k of qingChoices(counts)) {
-      const t = view.hand.find((x) => kindOf(x) === k);
-      if (t) return { type: 'qing', tile: t.id };
-    }
-  }
-
   if (view.window) {
     if (L.hu) return { type: 'hu' };
     if (view.window.kind !== 'claims') return { type: 'pass' };
@@ -67,7 +60,17 @@ export function dkgBot(view: DkgView, seat: Seat, rng: Rng): DkgAction {
     return { type: 'pass' };
   }
 
+  // 能直接胡就胡（番数 = 两条路径的番高者，与请胡声明同源），
+  // 别为了请胡去开窗口让别人接胡。
   if (L.hu) return { type: 'hu' };
+
+  // 请胡：5 对 + 1 张（只能自摸声明；标准形番更高时 `L.hu` 已经在上面走掉了）
+  if (L.qing) {
+    for (const k of qingChoices(counts)) {
+      const t = view.hand.find((x) => kindOf(x) === k);
+      if (t) return { type: 'qing', tile: t.id };
+    }
+  }
 
   if (L.gang.length > 0) {
     const now = dkgShanten(counts, melds);

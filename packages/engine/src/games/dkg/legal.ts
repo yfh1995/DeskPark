@@ -54,13 +54,13 @@ export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
   const qing = p.melds.length === 0 && isQingHand(counts);
   L.qing = qing;
 
-  if (!qing) {
-    const firstTurn = drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
-    if (drawn !== null || firstTurn) {
-      const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
-      // 0 番自摸合法；请胡手牌只能走请胡
-      L.hu = !!v && v.skeleton === 'standard';
-    }
+  // 自摸胡：标准形成立即可（0 番也行）。请胡形不是障碍——「5 对 + 1 张」与标准形
+  // 可以同时成立（见 `evaluateHand`），这类手牌会同时提供「胡」与「请胡」两个选项。
+  // 只有「标准形不能成和」的纯请胡手牌才没有 hu（定稿 §5.4）。
+  const firstTurn = drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
+  if (drawn !== null || firstTurn) {
+    const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
+    L.hu = !!v && v.standard !== null;
   }
 
   // 出牌：报胡后只能打摸上来的那张（定稿 Q5）

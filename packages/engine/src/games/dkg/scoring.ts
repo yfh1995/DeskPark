@@ -18,9 +18,11 @@ import type {
   FanCap,
   FanId,
   FanItem,
+  FanPath,
   HandValue,
   MeldShape,
   WinContext,
+  WinPath,
   WinScore,
 } from './types';
 
@@ -95,7 +97,20 @@ const fanSum = (items: readonly FanItem[]): number => items.reduce((a, b) => a +
 
 /**
  * 评估一手和牌（`concealed` 计数已包含和进的那张）。
- * 不能和牌时返回 null；多种拆法时取番数最大的一种。
+ * 不能和牌时返回 null。
+ *
+ * 「5 对 + 1 张」（请胡形）与「3 面子 + 1 将」（标准形）**是两个并存的选项**，
+ * 不是「这手牌的身份」。例 `111s 99s 789p 789p` 两条都成立：
+ *
+ * - 标准形成立 ⇒ 这手**永远是普通和牌**：自摸胡、点炮、抢杠、被接请都可用，
+ *   并按标准形番结算（`standard`）；与请胡番谁高谁低**无关**。
+ * - 同时 `isQingHand` ⇒ **额外**提供「请胡」这一项：仅自摸声明、亮出多余那张、
+ *   别人能接就必须接，按请胡番结算（`qing`）。玩家可以要 4 番的稳胡，
+ *   也可以贪更高的请胡。
+ * - 只有请胡形、标准形不能成和 ⇒ 只能自摸声明请胡，不能点炮（定稿 §5.4）。
+ *
+ * `skeleton` / `items` / `fan` 是「展示与查叫」用的最优路径（番高者，同番取标准形），
+ * 不参与「能否点炮」的判断——那个只看 `standard`（`canClaimWin`）。
  */
 export function evaluateHand(
   concealed: readonly number[],
@@ -107,17 +122,19 @@ export function evaluateHand(
   const terminal = hasTerminal(combined);
   const gou = countGou(combined);
 
-  // 请胡：5 对 + 1 张（无副露）
+  // 路径 1：请胡（5 对 + 1 张，无副露）
+  let qing: FanPath | null = null;
   if (melds.length === 0 && isQingHand(concealed)) {
     const items: FanItem[] = [];
     items.push({ id: 'qing', fan: BASE_FAN.qing });
     if (pure) items.push({ id: 'qingyise', fan: BASE_FAN.qingyise });
     if (!terminal) items.push({ id: 'duanyao', fan: ADD_FAN.duanyao });
     if (gou > 0) items.push({ id: 'gou', fan: gou * ADD_FAN.gou });
-    return { skeleton: 'qing', items, fan: fanSum(items) };
+    qing = { items, fan: fanSum(items) };
   }
 
-  let best: HandValue | null = null;
+  // 路径 2：标准 3 面子 + 将（多种拆法取番高）
+  let standard: FanPath | null = null;
   for (const d of decompsOf(concealed, melds.length)) {
     const items: FanItem[] = [];
     const pung = isAllPung(d);
@@ -130,14 +147,27 @@ export function evaluateHand(
     const ka = countKa(d, ctx.winKind, ctx.selfDrawn);
     if (ka > 0) items.push({ id: 'yingka', fan: ka * ADD_FAN.yingka });
     if (gou > 0) items.push({ id: 'gou', fan: gou * ADD_FAN.gou });
-    const v: HandValue = { skeleton: 'standard', items, fan: fanSum(items) };
-    if (!best || v.fan > best.fan) best = v;
+    const fan = fanSum(items);
+    if (!standard || fan > standard.fan) standard = { items, fan };
   }
-  return best;
+
+  const top: FanPath | null = standard && (!qing || standard.fan >= qing.fan) ? standard : qing;
+  if (!top) return null;
+  return {
+    skeleton: top === standard ? 'standard' : 'qing',
+    items: top.items,
+    fan: top.fan,
+    standard,
+    qing,
+  };
 }
 
 /**
  * 加上过程番（报胡、天胡、抢杠、杠上花……），得到最终番数与分数。
+ *
+ * **路径选择**：`path` 显式指定用哪条（`'qing'` = 请胡成功，`'standard'` = 普通和牌
+ * / 点炮 / 抢杠 / 接请）；未指定时按 `ctx.viaQing` 推断。两条路径的番型不同：
+ * 请胡按请胡番结算，标准形按标准形番结算——这就是「稳 4 番」与「贪 6 番」的差别。
  *
  * `payers` 是付家人数：自摸时由 `flow.selfDrawWin` 传入「除自己外的未胡者数量」
  * （每家各付 `points`），点炮恒为 1。它只用于展示，不参与任何金额计算。
@@ -147,8 +177,13 @@ export function scoreWin(
   ctx: WinContext,
   opts: DkgOptions,
   payers: number,
+  path?: WinPath,
 ): WinScore {
-  const items: FanItem[] = [...value.items];
+  const want: WinPath = path ?? (ctx.viaQing ? 'qing' : 'standard');
+  const chosen = (
+    want === 'qing' ? (value.qing ?? value.standard) : (value.standard ?? value.qing)
+  )!;
+  const items: FanItem[] = [...chosen.items];
   const add = (id: AddFanId) => {
     const fan = ADD_FAN[id];
     if (fan > 0) items.push({ id, fan });
@@ -166,7 +201,7 @@ export function scoreWin(
   const fanRaw = fanSum(items);
   const fanCharged = opts.fanCap === 0 ? fanRaw : Math.min(fanRaw, opts.fanCap);
   return {
-    skeleton: value.skeleton,
+    skeleton: chosen === value.standard ? 'standard' : 'qing',
     items,
     fanRaw,
     fanCharged,
@@ -175,9 +210,25 @@ export function scoreWin(
   };
 }
 
-/** 0 番可以自摸，但不能点炮（定稿 Q7 只放开请胡接胡） */
-export function canRon(value: HandValue): boolean {
+/** 番数门槛：0 番可以自摸，但不能点炮（定稿 Q7 只放开请胡接胡） */
+export function canRon(value: FanPath | HandValue): boolean {
   return value.fan >= 1;
+}
+
+/**
+ * 点炮 / 抢杠 / 接请可用的路径（**只看标准形**）。
+ *
+ * 定稿 §5.4「5 对 + 1 张只能请胡，不能直接点炮」的适用条件就是「标准形不能成和」
+ * ——即这里返回 null。标准形能成和时，这手牌本身就是普通和牌，与请胡番谁高无关。
+ */
+export function claimPath(value: HandValue | null): FanPath | null {
+  return value ? value.standard : null;
+}
+
+/** 能否点炮 / 抢杠（含 0 番门槛）：弃牌窗口与抢杠窗口共用 */
+export function canClaimWin(value: HandValue | null): value is HandValue {
+  const p = claimPath(value);
+  return !!p && canRon(p);
 }
 
 /** 展示用：番型拆解文案（0 番的平胡也列出来） */
