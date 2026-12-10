@@ -7,18 +7,27 @@ import { settings } from './store';
  * 缺失 / 解码失败时才降级到这里，两者都不可用时静默——任何一步都不抛错、不弹窗。
  *
  * 防拖沓的硬约束（1 秒节拍下多条事件容易叠成一串）：
- * - 队列上限 2 条，超出的低优先级词条直接丢；
- * - 优先级 discard < 碰/杠 < 胡/自摸/抢杠/请胡；低优先级遇到正在播报的高优先级直接丢弃；
- * - high 抢断正在播报的 discard（low）；
+ * - **同级或更高 → 抢占**：新词条到就掐掉正在播的、清空队列，队列上限 1 条，任何时刻
+ *   都不积压（快节奏下被丢的永远是旧的那条，新事件一定会开口）；
+ * - **更低 → 让位**：低优先级新词条直接丢弃，让正在播的碰 / 杠 / 胡念完，不被出牌打断；
  * - 同座位 300ms 内的重复词条合并（同文丢、异文替换，避免一个座位连报两遍）；
  * - `onend` + 8 秒看门狗复位，任何浏览器卡死都不会把队列锁死。
+ *
+ * 旧口径是「队列上限 2 + 低优先级遇到高优先级直接丢 + 只有高优先级才抢断（同级排队）」，
+ * 在 250ms 连刷时会把新词条排队等上一句念完，实测越播越落后（最大积压 2 条、
+ * 出口时刻落后事件 150ms 以上）。用户要的是"跟上"，不是"一句不落"，故同级改成抢占；
+ * 同时保留"低优先级让位"，因为用户抱怨的是滞后，不是"胡被出牌打断"。
  */
 
 export type SpeechPriority = 'low' | 'mid' | 'high';
 
+/** 优先级权重：出牌 < 碰 / 杠 / 报胡 < 胡 / 自摸 / 抢杠 / 请胡 */
 const RANK: Record<SpeechPriority, number> = { low: 0, mid: 1, high: 2 };
-/** 队列上限：再多就是给 1 秒节拍添堵 */
-const MAX_QUEUE = 2;
+/**
+ * 队列上限：抢占制下最多 1 条 —— 新词条到就把队列换成它自己，永不排队。
+ * 保留这个常量是为了把"不积压"这条不变量写死在代码里（快节奏下积压 = 越播越落后）。
+ */
+const MAX_QUEUE = 1;
 /** 一句话最多占 8 秒，超时就复位（某些 WebView 的 onend 会丢） */
 const WATCHDOG_MS = 8000;
 /** 同座位合并窗口 */
@@ -221,43 +230,44 @@ function preempt(synth: SpeechSynthesis): void {
   }
 }
 
-/** 播报一句话；不可用时静默返回 */
+/**
+ * 播报一句话；不可用时静默返回 false。
+ *
+ * 抢占规则与音频包一致：
+ * - 新词条优先级 ≥ 正在播的 → 掐掉正在播的、队列清空，新词条立刻开口（反滞后）；
+ * - 新词条优先级更低 → 丢弃新词条，让正在播的念完（保护碰 / 杠 / 胡 不被出牌打断）。
+ */
 export function speak(
   text: string,
   opts: { priority?: SpeechPriority; seat?: number; rate?: number; volume?: number } = {},
-): void {
+): boolean {
   const line = text.trim();
   const synth = api();
-  if (!synth || !line) return;
-  if (!speechSupported()) return;
+  if (!synth || !line) return false;
+  if (!speechSupported()) return false;
 
   const priority = opts.priority ?? 'mid';
   const seat = opts.seat ?? -1;
   const now = Date.now();
 
+  // 优先级保护：低优先级让位给正在播的高优先级，直接丢弃新词条
+  if (current && RANK[priority] < RANK[current.priority]) return false;
+
   // 同座位 300ms 内：完全同文丢弃，不同文把该座位还没播的旧词条替换掉
   if (seat >= 0 && seat === lastSeat && now - lastAt < MERGE_MS) {
-    if (line === lastText) return;
+    if (line === lastText) return false;
     queue = queue.filter((q) => q.seat !== seat);
   }
   lastSeat = seat;
   lastText = line;
   lastAt = now;
 
-  const rank = RANK[priority];
-  if (current) {
-    const cur = RANK[current.priority];
-    if (rank < cur) return; // 低优先级遇到正在播报的高优先级：直接丢弃
-    if (cur < rank) preempt(synth); // high 抢断正在播报的 discard；mid 抢断更低的
-  }
-
-  if (queue.length >= MAX_QUEUE) {
-    const weak = queue.findIndex((q) => RANK[q.priority] < rank);
-    if (weak < 0) return; // 队列里都是同级或更高：丢掉新词条
-    queue.splice(weak, 1);
-  }
-  queue.push({ text: line, priority, seat, rate: opts.rate, volume: opts.volume });
+  // 同级或更高：抢占。队列换成这一条（上限见 MAX_QUEUE），不做"等上一条念完"的排队。
+  if (current) preempt(synth);
+  queue = [{ text: line, priority, seat, rate: opts.rate, volume: opts.volume }];
+  if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE);
   pump();
+  return true;
 }
 
 /** 立即停止播报并清空队列（切后台、离开对局时调用） */

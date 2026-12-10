@@ -1,5 +1,12 @@
 import type { dkg as DKG } from '@park/engine';
 import { mj } from '@park/engine';
+import {
+  audioPackReady,
+  loadAudioPack,
+  playAudioPack,
+  primeAudioPack,
+  stopAudioPack,
+} from '../../lib/audio-pack';
 import type { SpeechPriority } from '../../lib/speech';
 import { registerSpeechPlayer, speak, speechVolumeGain } from '../../lib/speech';
 import { settings } from '../../lib/store';
@@ -31,13 +38,27 @@ export interface DkgSpeech {
   priority: SpeechPriority;
 }
 
-const RANK: Record<SpeechPriority, number> = { low: 0, mid: 1, high: 2 };
 /** 音频包目录（跟着 Vite 的 base 走） */
 const BASE = `${import.meta.env.BASE_URL}audio/dkg/`;
 /** 同座位 300ms 内的重复事件合并（与 lib/speech 同口径） */
 const MERGE_MS = 300;
-/** 单条音频兜底超时：文件存在但不 ended 时不让序列卡死 */
-const CLIP_TIMEOUT_MS = 3000;
+/**
+ * 音频包词表（27 条 = 9 动词 + 18 牌名）。
+ * 与 `scripts/gen-dkg-voice.sh` 的 WORDS 一一对应：改词条时脚本、mp3、这里三处同步。
+ */
+const CLIPS = [
+  'angang',
+  'baohu',
+  'bugang',
+  'hu',
+  'peng',
+  'qianggang',
+  'qinghu',
+  'zhigang',
+  'zimo',
+  ...Array.from({ length: 9 }, (_, i) => `tiao${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `tong${i + 1}`),
+] as const;
 
 const KONG_CLIP: Record<DKG.KongType, string> = { an: 'angang', zhi: 'zhigang', ba: 'bugang' };
 const KONG_TEXT: Record<DKG.KongType, string> = { an: '暗杠', zhi: '直杠', ba: '补杠' };
@@ -67,16 +88,25 @@ function build(
 /**
  * 事件 → 台词（纯函数）。
  * 口径对齐引擎 `log.ts` 的 `eventText`：碰 / 暗杠 / 直杠 / 补杠 / 胡 / 自摸 / 抢杠 / 请胡 / 报胡。
+ *
+ * 带不带牌名（用户 12-10 拍板）：
+ * - **碰 / 杠(暗直补) / 抢杠 只说动词，不带牌名** —— 「碰」0.57s 而不是「碰 + 二条」1.44s，
+ *   句子短了就更容易在 1 秒节拍内念完，也就更不会因为「还在播」而挡掉下一条。
+ * - 出牌只念牌名（早前拍板）。
+ * - 胡 / 自摸 / 请胡 / 报胡 仍按原口径（胡带亮出的牌名）。
+ * 音频包与 Web Speech 用同一份 `text`，两条路永远一致。
  * 「不报胡」不播；「胡」带上亮出的那张牌名（`DkgPlayerView.winTile` 是公开信息），
  * 但绝不提点炮者。
  */
 export function dkgSpeech(v: DKG.DkgView, e: DKG.DkgEvent): DkgSpeech | null {
   switch (e.type) {
     case 'peng':
-      return build({ clip: 'peng', text: '碰' }, tileSeg(e.kind), 'mid');
+      // 只念「碰」，不带牌名
+      return build({ clip: 'peng', text: '碰' }, null, 'mid');
     case 'gang': {
       const kong = e.kongType ?? 'an';
-      return build({ clip: KONG_CLIP[kong], text: KONG_TEXT[kong] }, tileSeg(e.kind), 'mid');
+      // 只念「暗杠 / 直杠 / 补杠」，不带牌名
+      return build({ clip: KONG_CLIP[kong], text: KONG_TEXT[kong] }, null, 'mid');
     }
     case 'hu': {
       const win = v.players[e.seat]?.winTile ?? null;
@@ -109,101 +139,71 @@ export function speechModeAllows(e: DKG.DkgEvent): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// 播放层：单个复用的 HTMLAudioElement，按段顺序播放
+// 播放层：Web Audio 预解码包（见 `lib/audio-pack.ts`）
+//
+// 旧实现是单个复用的 <audio>：每条 clip 换一次 src（冷启动）、「动词 + 牌名」两段
+// 串行 await（实测段间 60ms 空档）、停止要 pause + 清 src + load 三步。快节奏下
+// 这些直接变成可听见的滞后与陈旧播报（牌桌实例实测：250ms 节拍里 12 条只有 7 条
+// 出声，其中 1 条是 437ms 前那条事件的旧台词）。
+//
+// 现在：整包 27 条 decodeAudioData 一次进内存，播报只是按 ctx 时间线排期，
+// 起播零冷启动、段间 0ms、stop() 立即生效。
 
-let audio: HTMLAudioElement | null = null;
 let primed = false;
-/** 代际号：新的播报抢占旧的，旧序列看到代际变了就静默收尾 */
+/** 代际号：新的播报抢占旧的，旧序列的 onended 看到代际变了就不复位状态 */
 let gen = 0;
 let playing: SpeechPriority | null = null;
+/** 本条排期结束的时刻：超过它就是"早该停了"，用来兜底复位 playing（onended 丢了也不会卡死） */
+let playingUntil = 0;
 let lastSeat = -1;
 let lastAt = 0;
 let lastText = '';
 
-function element(): HTMLAudioElement | null {
-  if (typeof Audio === 'undefined') return null;
-  if (audio) return audio;
-  try {
-    const el = new Audio();
-    el.preload = 'auto';
-    el.setAttribute('playsinline', '');
-    el.volume = speechVolumeGain();
-    audio = el;
-    return el;
-  } catch {
-    return null;
-  }
-}
+/** 优先级权重：出牌 < 碰 / 杠 / 报胡 < 胡 / 自摸 / 抢杠 / 请胡 */
+const RANK: Record<SpeechPriority, number> = { low: 0, mid: 1, high: 2 };
 
-function stopPack(): void {
-  if (!audio) return;
-  try {
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-  } catch {
-    /* ignore */
-  }
-}
-
-/** 播放单段音频：成功返回 true；文件缺失 / 解码失败 / 被抢占返回 false */
-function playClip(clip: string, my: number): Promise<boolean> {
-  const el = element();
-  if (!el || !clip) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    const done = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      el.removeEventListener('ended', onEnd);
-      el.removeEventListener('error', onError);
-      window.clearTimeout(timer);
-      resolve(ok);
-    };
-    const onEnd = () => done(my === gen && !el.error);
-    const onError = () => done(false);
-    const timer = window.setTimeout(() => done(false), CLIP_TIMEOUT_MS);
-    el.addEventListener('ended', onEnd);
-    el.addEventListener('error', onError);
-    try {
-      el.volume = speechVolumeGain();
-      el.src = `${BASE}${clip}.mp3`;
-      const p = el.play();
-      if (p) p.catch(() => done(false));
-    } catch {
-      done(false);
-    }
-  });
-}
-
-async function playPack(segs: SpeechSeg[], my: number): Promise<boolean> {
-  for (const seg of segs) {
-    if (my !== gen) return true; // 被更高优先级抢占：安静收尾
-    if (!(await playClip(seg.clip, my))) return false;
-  }
-  return true;
+/** 预解码整包（幂等）：进牌桌时就开始，不等第一条事件 */
+function preload(): void {
+  if (audioPackReady(CLIPS)) return;
+  // 失败（部署缺文件等）由 playAudioPack 返回 0 触发降级，这里不需要额外处理
+  void loadAudioPack(BASE, CLIPS).catch(() => {});
 }
 
 /**
- * 播一条事件台词：音频包优先，失败降级 Web Speech。
- * 与大字提示同频（1 秒节拍），因此不排队——同一时刻只保留最新一条。
+ * 播一条事件台词：音频包优先，失败降级 Web Speech。返回是否真的播了。
+ *
+ * 抢占规则（两档，缺一不可）：
+ * - **新事件优先级 ≥ 正在播的 → 立刻抢占**。这是反滞后的主路径：出牌↔出牌、碰↔碰、
+ *   任何同级连刷都在这里，新事件永远第一时间出声（实测新事件到停声 = 设备 outputLatency）。
+ * - **新事件优先级更低 → 丢弃新事件，让正在播的念完**。真实牌局里「碰 二条」播到一半
+ *   紧接着同一家出牌，若无条件抢占就只听到「三条」、听不出刚碰了什么；胡 / 自摸被
+ *   一张弃牌掐断更糟。用户抱怨的是滞后，不是"胡被出牌打断"。
+ *
+ * 因此被丢的永远是**低优先级的新事件**这条，高优先级播报不会被出牌吃掉。
  */
-function say(speech: DkgSpeech, seat: number): void {
-  const rank = RANK[speech.priority];
-  if (playing && rank < RANK[playing]) return; // 低优先级遇到正在播的高优先级：丢弃
-  if (playing) stopPack(); // 同级或更高：最新一条优先，避免 1 秒节拍下积压
-  playing = speech.priority;
+function say(speech: DkgSpeech, seat: number): boolean {
+  // 兜底：onended 丢了也不会卡死
+  if (playing && Date.now() > playingUntil) playing = null;
+  // 优先级保护：低优先级让位，直接丢弃新事件
+  if (playing && RANK[speech.priority] < RANK[playing]) return false;
   gen += 1;
   const my = gen;
-  const { text, priority, segs } = speech;
-  void (async () => {
-    const ok = await playPack(segs, my);
-    if (my !== gen) return;
+  const totalMs = playAudioPack(clips(speech), speechVolumeGain(), () => {
+    if (my === gen) playing = null;
+  });
+  if (!totalMs) {
     playing = null;
-    if (ok) return;
-    // 音频包缺失 / 解码失败 / 播放未获授权 → Web Speech
-    speak(text, { priority, seat });
-  })();
+    // 音频包不可用（未就绪 / 解码失败 / 无 AudioContext）→ Web Speech
+    return speak(speech.text, { priority: speech.priority, seat });
+  }
+  playing = speech.priority;
+  playingUntil = Date.now() + totalMs + 800;
+  return true;
+}
+
+/** 这条台词对应的音频包 clip 名（空串段已在上游过滤，这里只防御） */
+function clips(speech: DkgSpeech): string[] {
+  return speech.segs.map((s) => s.clip).filter(Boolean);
 }
 
 /** 牌桌事件入口：设置过滤 → 台词映射 → 播放 */
@@ -214,47 +214,39 @@ export function announceDkg(v: DKG.DkgView, e: DKG.DkgEvent): void {
   const now = Date.now();
   // 同座位 300ms 内：完全重复的事件只播一次
   if (e.seat === lastSeat && now - lastAt < MERGE_MS && speech.text === lastText) return;
+  // 只有真的开口了才记成「上一条已播台词」：被优先级丢弃的事件若也写这三者，
+  // 会让紧随其后的同座位事件被 300ms 去重误吞
+  if (!say(speech, e.seat)) return;
   lastSeat = e.seat;
   lastAt = now;
   lastText = speech.text;
-  say(speech, e.seat);
 }
 
-/** 手势内预热：创建并解锁复用元素（iOS/微信必须先有用户手势才允许出声） */
+/**
+ * 手势内预热：恢复 AudioContext（iOS/微信必须先有用户手势才允许出声），
+ * 并确保整包在解码（进牌桌时已开始，这里只兜底重试）。
+ */
 export function primeDkgSpeech(): void {
-  const el = element();
-  if (!el || primed) return;
+  primeAudioPack();
+  if (primed && audioPackReady(CLIPS)) return;
   primed = true;
-  try {
-    el.muted = true;
-    el.src = `${BASE}peng.mp3`;
-    const p = el.play();
-    if (p) {
-      p.then(() => {
-        el.pause();
-        el.muted = false;
-        el.removeAttribute('src');
-        el.load();
-      }).catch(() => {
-        el.muted = false;
-      });
-    } else {
-      el.muted = false;
-    }
-  } catch {
-    el.muted = false;
-  }
+  preload();
 }
 
 /** 停掉音频包播报（切到后台、离开牌桌）；Web Speech 队列由 lib/speech 自己停 */
 export function stopDkgSpeech(): void {
   gen += 1;
   playing = null;
+  playingUntil = 0;
   lastSeat = -1;
   lastAt = 0;
   lastText = '';
-  stopPack();
+  stopAudioPack();
 }
+
+// 进牌桌即预解码整包（模块随 DkgBoard 的 chunk 加载）：第一条事件到来时已经就绪，
+// 不必等第一次播报才去取/解码。
+preload();
 
 // 手势解锁 / 切后台停播统一由 TableShell 的那一个监听触发（见 lib/speech 的注册表），
 // 玩法侧不再自己挂 pointerdown / visibilitychange。

@@ -11,7 +11,7 @@ import { useViewport } from '../../lib/media';
 import { playSound } from '../../lib/sound';
 import { useTurnCue } from '../shared/trick';
 import './dkg.css';
-import { announceDkg } from './speech';
+import { announceDkg, stopDkgSpeech } from './speech';
 
 type Ctl = GameController<DKG.DkgView, DKG.DkgAction>;
 type Tile = MJ.Tile;
@@ -211,7 +211,13 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
     // 新一盘会清空 events 并把 seq 归零（engine `flow.ts` 的 resetRound），
     // 不复位 seen 则整盘之后的碰杠胡大字与语音都不会再触发
     const tail = v.events.at(-1)?.seq ?? 0;
-    if (tail < seen.current) seen.current = 0;
+    if (tail < seen.current) {
+      seen.current = 0;
+      // 上一盘 tail 的播报（胡 / 自摸多为 high）可能还没念完。语音层持有
+      // playing / playingUntil 状态，不一起复位的话，新盘第一条出牌是 low，
+      // 会被优先级保护当"低优先级让位"整条吞掉 —— 换盘静音一轮。
+      stopDkgSpeech();
+    }
     const fresh = v.events.filter((e) => e.seq > seen.current);
     if (!fresh.length) return;
     seen.current = fresh[fresh.length - 1].seq;
