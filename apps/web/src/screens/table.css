@@ -97,10 +97,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 全屏按钮：竖屏窄屏下由 rotate-tip 承担同一入口（见 .rotate-tip），顶栏腾出 40px 给标题 */
+/* 全屏按钮：竖屏窄屏下只有 dkg 走顶栏这枚图标（唯一入口）；
+   其它玩法竖屏仍由 .rotate-tip 静态提示承担，这里继续隐藏，顶栏腾出 40px 给标题 */
 @media (orientation: portrait) and (max-width: 600px) {
-  .table__top .table__fs {
+  .table:not([data-game='dkg']) .table__top .table__fs {
     display: none;
+  }
+  /* dkg 竖屏顶栏多出这枚图标：图标与组内间距同时收一档，把宽度还给标题 */
+  .table[data-game='dkg'] .table__top-right {
+    gap: 0;
+  }
+  .table[data-game='dkg'] .table__top .iconbtn {
+    width: 34px;
+    height: 34px;
   }
 }
 
