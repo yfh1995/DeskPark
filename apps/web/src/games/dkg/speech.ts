@@ -150,6 +150,9 @@ let lastSeat = -1;
 let lastAt = 0;
 let lastText = '';
 
+/** 优先级权重：出牌 < 碰 / 杠 / 报胡 < 胡 / 自摸 / 抢杠 / 请胡 */
+const RANK: Record<SpeechPriority, number> = { low: 0, mid: 1, high: 2 };
+
 /** 预解码整包（幂等）：进牌桌时就开始，不等第一条事件 */
 function preload(): void {
   if (audioPackReady(CLIPS)) return;
@@ -158,15 +161,22 @@ function preload(): void {
 }
 
 /**
- * 播一条事件台词：音频包优先，失败降级 Web Speech。
+ * 播一条事件台词：音频包优先，失败降级 Web Speech。返回是否真的播了。
  *
- * **最新一条永远优先**：新事件立刻止住上一条（实测新事件到停声 ≤5ms）。
- * 快节奏下用户要的是"跟上"，不是"把上一句播完"；1 秒节拍下正常牌局里上一句
- * 早已播完，抢占只在连刷时才发生，不会影响正常观感。
- * 因此丢弃的只可能是**旧的那条**（被新事件掐掉），新事件永远不会因为优先级被吞。
+ * 抢占规则（两档，缺一不可）：
+ * - **新事件优先级 ≥ 正在播的 → 立刻抢占**。这是反滞后的主路径：出牌↔出牌、碰↔碰、
+ *   任何同级连刷都在这里，新事件永远第一时间出声（实测新事件到停声 = 设备 outputLatency）。
+ * - **新事件优先级更低 → 丢弃新事件，让正在播的念完**。真实牌局里「碰 二条」播到一半
+ *   紧接着同一家出牌，若无条件抢占就只听到「三条」、听不出刚碰了什么；胡 / 自摸被
+ *   一张弃牌掐断更糟。用户抱怨的是滞后，不是"胡被出牌打断"。
+ *
+ * 因此被丢的永远是**低优先级的新事件**这条，高优先级播报不会被出牌吃掉。
  */
-function say(speech: DkgSpeech, seat: number): void {
-  if (playing && Date.now() > playingUntil) playing = null; // onended 丢了也不会卡死
+function say(speech: DkgSpeech, seat: number): boolean {
+  // 兜底：onended 丢了也不会卡死
+  if (playing && Date.now() > playingUntil) playing = null;
+  // 优先级保护：低优先级让位，直接丢弃新事件
+  if (playing && RANK[speech.priority] < RANK[playing]) return false;
   gen += 1;
   const my = gen;
   const totalMs = playAudioPack(clips(speech), speechVolumeGain(), () => {
@@ -175,11 +185,11 @@ function say(speech: DkgSpeech, seat: number): void {
   if (!totalMs) {
     playing = null;
     // 音频包不可用（未就绪 / 解码失败 / 无 AudioContext）→ Web Speech
-    speak(speech.text, { priority: speech.priority, seat });
-    return;
+    return speak(speech.text, { priority: speech.priority, seat });
   }
   playing = speech.priority;
   playingUntil = Date.now() + totalMs + 800;
+  return true;
 }
 
 /** 这条台词对应的音频包 clip 名（空串段已在上游过滤，这里只防御） */
@@ -195,10 +205,12 @@ export function announceDkg(v: DKG.DkgView, e: DKG.DkgEvent): void {
   const now = Date.now();
   // 同座位 300ms 内：完全重复的事件只播一次
   if (e.seat === lastSeat && now - lastAt < MERGE_MS && speech.text === lastText) return;
+  // 只有真的开口了才记成「上一条已播台词」：被优先级丢弃的事件若也写这三者，
+  // 会让紧随其后的同座位事件被 300ms 去重误吞
+  if (!say(speech, e.seat)) return;
   lastSeat = e.seat;
   lastAt = now;
   lastText = speech.text;
-  say(speech, e.seat);
 }
 
 /**
