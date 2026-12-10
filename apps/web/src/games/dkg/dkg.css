@@ -996,3 +996,86 @@
     /* 竖屏沿用 20dvh 的 compass：手机上（780/844 高）本来就会顶到 92px 上限 */
   }
 }
+
+/* ---------- 伪横屏（.table.is-pland）：在转 90° 的盒子里按横屏排版 ----------
+   竖持机只有 .table 被旋转，orientation 媒体查询与 vw/vh 仍按物理竖屏取值，
+   所以这里逐条抵消 902–972 / 992–997 行的竖屏分支，并用「换轴单位」取横屏数值：
+   盒子宽 = 可视高 → 1dvh（回退 1vh），盒子高 = 可视宽 → 1dvw（回退 1vw）。
+   ⚠ 下列数值与「矮屏横屏」档（829–899 行）是有意重复的：改横屏数值时两处必须同步。 */
+.table.is-pland .dkg-board {
+  --rw: clamp(13px, min(2.2vh, 3.9vw), 22px);
+  grid-template-columns: minmax(92px, 1fr) auto minmax(92px, 1fr);
+  padding: 0 10px 4px; /* 竖屏为信息胶囊预留的 66px 顶边全部回收 */
+}
+@supports (height: 100dvh) {
+  .table.is-pland .dkg-board {
+    --rw: clamp(13px, min(2.2dvh, 3.9dvw), 22px);
+  }
+}
+/* 信息胶囊回到顶栏中央（竖屏是 board 内 top:6px 的两行、max-width:94vw） */
+.table.is-pland .dkg-info {
+  top: calc(-1 * var(--top-offset));
+  left: 50%;
+  translate: -50% 0;
+  justify-content: center;
+  flex-wrap: nowrap;
+  max-width: none;
+}
+.table.is-pland .dkg-info .chip {
+  height: 24px;
+  font-size: 11.5px;
+}
+/* 牌桌：从竖屏的「上河 / 中三栏 / 下河」三段回到横屏的「上-中-下」环 */
+.table.is-pland .dkg-table {
+  width: auto;
+  grid-template-areas:
+    '. rt .'
+    'rl cp rr'
+    '. rb .';
+  gap: 5px;
+}
+.table.is-pland .dkg-river.is-top,
+.table.is-pland .dkg-river.is-bottom {
+  width: calc((var(--rw) + var(--gap)) * 9);
+  min-height: calc(var(--rw) * 1.41 + var(--gap));
+  max-height: calc(var(--rw) * 1.41 * 2 + var(--gap)); /* 最多两行，多的在内部裁掉 */
+  overflow: hidden;
+}
+.table.is-pland .dkg-river.is-left,
+.table.is-pland .dkg-river.is-right {
+  width: calc((var(--rw) + var(--gap)) * 4);
+  min-height: calc(var(--rw) * 1.41 * 2);
+}
+/* 中央方块按盒子高（= 可视宽的 20%）取值；#43/#44 的 82px 下限与余牌数字
+   跟 --cp 缩放原样保留，只是把 20vh 换成 20vw */
+.table.is-pland .dkg-compass {
+  --cp: clamp(82px, 20vw, 92px);
+}
+@supports (height: 100dvh) {
+  .table.is-pland .dkg-compass {
+    --cp: clamp(82px, 20dvw, 92px);
+  }
+}
+/* 操作行：竖屏是 column 两段，横屏盒子里回到一行；本人席位回到贴左的绝对定位 */
+.table.is-pland .dkg-act {
+  flex-direction: row;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0;
+}
+.table.is-pland .dkg-me {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+}
+.table.is-pland .dkg-seat .seat__meta {
+  display: none;
+}
+.table.is-pland .dkg-seat.is-top .seat__meta {
+  display: flex;
+}
+/* 手牌：竖屏为双段操作行留了 0.55×牌宽，横屏盒子只有 390 高，回到 0.34 */
+.table.is-pland .dkg-hand {
+  padding-top: calc(var(--tw) * 0.34);
+}

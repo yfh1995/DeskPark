@@ -25,6 +25,12 @@ import { characterName } from '../lib/ai/turn';
 import type { GameController } from '../lib/controller';
 import { exitTableFullscreen, toggleTableFullscreen, useFullscreen } from '../lib/fullscreen';
 import { online, useOnline } from '../lib/online';
+import {
+  exitPseudoLandscape,
+  enterPseudoLandscape,
+  usePseudoAvailable,
+  usePseudoLandscape,
+} from '../lib/rotate';
 import { playSound } from '../lib/sound';
 import { primeSpeech, stopSpeech } from '../lib/speech';
 import { settings } from '../lib/store';
@@ -67,6 +73,18 @@ export function TableShell({
   const net = useOnline();
   // 全屏状态跟随 fullscreenchange / orientationchange，图标与 label 同步切换
   const fullscreen = useFullscreen();
+  // 伪横屏：iPhone 等没有 Fullscreen API 的竖持机把牌桌转 90°，鸿蒙 / Android 仍走真全屏。
+  // 两种语义共用顶栏这同一枚 .table__fs（不新增第二个控件），只换文案 / 图标 / handler。
+  const gameId = ctl.def.meta.id;
+  const pland = usePseudoLandscape();
+  const pseudo = usePseudoAvailable(gameId);
+  const fsActive = pland || fullscreen;
+  const fsLabel = pland ? '退出横屏' : fullscreen ? '退出全屏' : pseudo ? '横屏' : '全屏';
+  const onFsClick = () => {
+    if (pland) exitPseudoLandscape();
+    else if (pseudo) enterPseudoLandscape(gameId);
+    else void toggleTableFullscreen();
+  };
   const online_ = ctl.mode === 'online';
   // 观战者：联机但在房间里没有座位。托管对他没有意义，返回就是真离开。
   const spectator = online_ && ctl.seat === null;
@@ -151,9 +169,15 @@ export function TableShell({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastChatId]);
 
-  // 离开牌桌（返回 / 路由切换 / 卸载）时退出全屏并解锁朝向：
-  // 否则大厅会继承牌桌的全屏状态，只剩 Esc 或系统返回能退出。
-  useEffect(() => () => void exitTableFullscreen(), []);
+  // 离开牌桌（返回 / 路由切换 / 卸载）时退出全屏、清掉伪横屏并解锁朝向：
+  // 否则大厅会继承牌桌的全屏 / 旋转状态，只剩 Esc 或系统返回能退出。
+  useEffect(
+    () => () => {
+      exitPseudoLandscape();
+      void exitTableFullscreen();
+    },
+    [],
+  );
 
   // 动作音效
   const lastKey = useRef('');
@@ -202,7 +226,7 @@ export function TableShell({
   const emotes = ctl.mode === 'online' ? net.emotes.filter((e) => Date.now() - e.at < 3500) : [];
 
   return (
-    <div className="table" data-felt={s.felt} data-game={ctl.def.meta.id}>
+    <div className={pland ? 'table is-pland' : 'table'} data-felt={s.felt} data-game={gameId}>
       <header className="table__top">
         <div className="table__top-left">
           <IconButton label="返回" onClick={onBack}>
@@ -245,13 +269,8 @@ export function TableShell({
           <IconButton label="外观" onClick={() => setLook(true)}>
             <Palette size={19} />
           </IconButton>
-          <IconButton
-            label={fullscreen ? '退出全屏' : '全屏'}
-            className="table__fs"
-            active={fullscreen}
-            onClick={() => void toggleTableFullscreen()}
-          >
-            {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
+          <IconButton label={fsLabel} className="table__fs" active={fsActive} onClick={onFsClick}>
+            {fsActive ? <Minimize size={19} /> : <Maximize size={19} />}
           </IconButton>
           <IconButton label="规则" onClick={() => setRules(true)}>
             <BookOpen size={19} />

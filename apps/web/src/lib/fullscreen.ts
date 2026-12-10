@@ -41,7 +41,7 @@ function unlockOrientation(): void {
 }
 
 /** 是否以「添加到主屏幕」的独立窗口打开（iOS 无 Fullscreen API 时的全屏形态）。 */
-function isStandalone(): boolean {
+export function isStandalone(): boolean {
   try {
     if (window.matchMedia('(display-mode: standalone)').matches) return true;
   } catch {
