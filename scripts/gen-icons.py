@@ -11,11 +11,16 @@
 用法（仓库根目录执行）：
     python3 scripts/gen-icons.py
 
-产物（固定 4 个，尺寸不对就是失败）：
+产物（固定 5 个，尺寸不对就是失败）：
     fnos/deskpark/ICON.PNG                  64x64
     fnos/deskpark/ICON_256.PNG              256x256
     fnos/deskpark/app/ui/images/icon-64.png 64x64
     fnos/deskpark/app/ui/images/icon-256.png 256x256
+    apps/web/public/apple-touch-icon.png    180x180  （不透明，见下）
+
+前 4 个走 `render()`：圆角底板、四角透明，给 favicon / fnOS 应用图标用。
+第 5 个走 `render_opaque()`：底色 #1f5c4f 满铺到整幅画布、不加圆角、alpha 恒 255
+——iOS「添加到主屏幕」会把透明像素填成黑角，圆角则由 iOS 自己的遮罩裁切。
 """
 
 from __future__ import annotations

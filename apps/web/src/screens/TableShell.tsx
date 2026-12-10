@@ -23,7 +23,7 @@ import { aiEvents, aiSpeech } from '../lib/ai/events';
 import { aiReady } from '../lib/ai/settings';
 import { characterName } from '../lib/ai/turn';
 import type { GameController } from '../lib/controller';
-import { toggleTableFullscreen, useFullscreen } from '../lib/fullscreen';
+import { exitTableFullscreen, toggleTableFullscreen, useFullscreen } from '../lib/fullscreen';
 import { online, useOnline } from '../lib/online';
 import { playSound } from '../lib/sound';
 import { primeSpeech, stopSpeech } from '../lib/speech';
@@ -151,6 +151,10 @@ export function TableShell({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastChatId]);
 
+  // 离开牌桌（返回 / 路由切换 / 卸载）时退出全屏并解锁朝向：
+  // 否则大厅会继承牌桌的全屏状态，只剩 Esc 或系统返回能退出。
+  useEffect(() => () => void exitTableFullscreen(), []);
+
   // 动作音效
   const lastKey = useRef('');
   useEffect(() => {
@@ -243,6 +247,7 @@ export function TableShell({
           </IconButton>
           <IconButton
             label={fullscreen ? '退出全屏' : '全屏'}
+            className="table__fs"
             active={fullscreen}
             onClick={() => void toggleTableFullscreen()}
           >
