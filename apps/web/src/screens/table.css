@@ -70,20 +70,38 @@
   align-items: center;
   gap: 2px;
 }
+/* 左侧要能被压缩：右侧图标组优先占位，标题溢出时走省略号而不是把顶栏撑高 */
+.table__top-left {
+  min-width: 0;
+}
 .table__title {
   display: flex;
   flex-direction: column;
   line-height: 1.2;
   margin-left: 2px;
+  min-width: 0;
 }
 .table__title strong {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: 0.04em;
+  /* 兜底：极窄屏再多一个图标也不会出现孤字换行（如「崇州断卡 / 钩」），只省略不折行 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .table__title span {
   font-size: 11px;
   color: var(--felt-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 全屏按钮：竖屏窄屏下由 rotate-tip 承担同一入口（见 .rotate-tip），顶栏腾出 40px 给标题 */
+@media (orientation: portrait) and (max-width: 600px) {
+  .table__top .table__fs {
+    display: none;
+  }
 }
 
 .board {
@@ -417,9 +435,17 @@
   margin-top: 10px;
 }
 
-/* 竖屏手机提示 */
+/* 竖屏手机提示：同时是可点的全屏入口（顶栏按钮之外的第二入口，竖屏时不用先找图标） */
 .rotate-tip {
   display: none;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 @media (orientation: portrait) and (max-width: 600px) {
   :root {
