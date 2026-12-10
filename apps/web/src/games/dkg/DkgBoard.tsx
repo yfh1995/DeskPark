@@ -8,6 +8,7 @@ import { Avatar, Seat } from '../../components/Seat';
 import { Button, Sheet, toast } from '../../components/ui';
 import type { GameController } from '../../lib/controller';
 import { signed } from '../../lib/format';
+import { toggleTableFullscreen, useFullscreen } from '../../lib/fullscreen';
 import { useViewport } from '../../lib/media';
 import { playSound } from '../../lib/sound';
 import { useTurnCue } from '../shared/trick';
@@ -160,6 +161,8 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
   const L = spectator ? null : v.legal;
   const [sel, setSel] = useState<number[]>([]);
   const [rootRef, width] = useWidth<HTMLDivElement>();
+  // 竖屏提示是可点的全屏入口：文案跟随真实全屏状态
+  const fullscreen = useFullscreen();
   // 有任何人进入时限（出牌或表态）才起心跳，其余时间保持静止
   const now = useTicking(Object.keys(ctl.deadlines).length > 0);
 
@@ -463,9 +466,14 @@ export default function DkgBoard({ ctl }: { ctl: Ctl }) {
 
   return (
     <div className="dkg-board" ref={rootRef} style={{ '--tw': `${tw}px` } as CSSProperties}>
-      <div className="rotate-tip">
-        <RotateCw size={12} /> 横屏体验更佳
-      </div>
+      <button
+        type="button"
+        className="rotate-tip"
+        onClick={() => void toggleTableFullscreen()}
+        aria-label={fullscreen ? '退出全屏' : '全屏横屏'}
+      >
+        <RotateCw size={12} /> {fullscreen ? '退出全屏' : '点击全屏横屏'}
+      </button>
       <div className="dkg-info info-chips top-info">
         <span className="chip">
           第 <b className="num">{v.round}</b>

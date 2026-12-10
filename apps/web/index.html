@@ -16,7 +16,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="闲亭" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <!-- iOS 的 apple-touch-icon 只认 PNG（SVG 会被忽略），
+         180×180 由 scripts/gen-icons.py 的 render() 同源产出，加到主屏幕后无地址栏 -->
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>闲亭 · DeskPark</title>
   </head>

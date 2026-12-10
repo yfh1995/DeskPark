@@ -417,9 +417,17 @@
   margin-top: 10px;
 }
 
-/* 竖屏手机提示 */
+/* 竖屏手机提示：同时是可点的全屏入口（顶栏按钮之外的第二入口，竖屏时不用先找图标） */
 .rotate-tip {
   display: none;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 @media (orientation: portrait) and (max-width: 600px) {
   :root {

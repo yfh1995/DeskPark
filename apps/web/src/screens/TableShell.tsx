@@ -4,7 +4,9 @@ import {
   BookOpen,
   Bot,
   ChevronLeft,
+  Maximize,
   MessageCircle,
+  Minimize,
   Palette,
   Smile,
   Volume2,
@@ -21,6 +23,7 @@ import { aiEvents, aiSpeech } from '../lib/ai/events';
 import { aiReady } from '../lib/ai/settings';
 import { characterName } from '../lib/ai/turn';
 import type { GameController } from '../lib/controller';
+import { toggleTableFullscreen, useFullscreen } from '../lib/fullscreen';
 import { online, useOnline } from '../lib/online';
 import { playSound } from '../lib/sound';
 import { primeSpeech, stopSpeech } from '../lib/speech';
@@ -62,6 +65,8 @@ export function TableShell({
   const [emoteOpen, setEmoteOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const net = useOnline();
+  // 全屏状态跟随 fullscreenchange / orientationchange，图标与 label 同步切换
+  const fullscreen = useFullscreen();
   const online_ = ctl.mode === 'online';
   // 观战者：联机但在房间里没有座位。托管对他没有意义，返回就是真离开。
   const spectator = online_ && ctl.seat === null;
@@ -235,6 +240,13 @@ export function TableShell({
           </IconButton>
           <IconButton label="外观" onClick={() => setLook(true)}>
             <Palette size={19} />
+          </IconButton>
+          <IconButton
+            label={fullscreen ? '退出全屏' : '全屏'}
+            active={fullscreen}
+            onClick={() => void toggleTableFullscreen()}
+          >
+            {fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}
           </IconButton>
           <IconButton label="规则" onClick={() => setRules(true)}>
             <BookOpen size={19} />
