@@ -27,6 +27,12 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  // 音频资源（语音播报包）：iOS Safari / 微信 WebView 对媒体 MIME 敏感，
+  // 配合 nosniff 时回落 octet-stream 会拒播，必须按扩展名给出真实类型
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
 };
 
 export type AuthOption =
