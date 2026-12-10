@@ -309,8 +309,18 @@ describe('dkg 和形对拍（独立 oracle，不引用 standardDecomps）', () =
       if (win && !qingLike(counts)) {
         expect(v === null ? null : v.skeleton).toBe('standard');
         standards++;
+      } else if (!v) {
+        // 既不成标准形、也不是 5 对 + 1 单：没有和牌值
+        expect(win).toBe(false);
+        expect(qingLike(counts)).toBe(false);
+      } else if (v.skeleton === 'standard') {
+        // 交叉手牌（既能标准成和、又是 5 对 + 1 单）：取番高者，同番取标准形（#50）
+        expect(win).toBe(true);
+        expect(qingLike(counts)).toBe(true);
+        standards++;
       } else {
-        expect(v === null ? null : v.skeleton).not.toBe('standard');
+        // 中选请胡：只可能是「5 对 + 1 单」，且请胡番高于标准形番
+        expect(qingLike(counts)).toBe(true);
       }
     }
     // B. 构造的成和手牌：必须判为标准型

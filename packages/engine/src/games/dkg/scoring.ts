@@ -96,6 +96,18 @@ const fanSum = (items: readonly FanItem[]): number => items.reduce((a, b) => a +
 /**
  * 评估一手和牌（`concealed` 计数已包含和进的那张）。
  * 不能和牌时返回 null；多种拆法时取番数最大的一种。
+ *
+ * 「5 对 + 1 张」（请胡形）与「3 面子 + 1 将」（标准形）**可以同时成立**：
+ * 例 `111s 99s 789p 789p` 既是 5 对 + 1 单，也是带幺 3 番。
+ * 两条路径都算番，取**番数高者**，`skeleton` 填中选那条路径的骨架：
+ *
+ * - 标准路径番高（或同番）→ `'standard'`：可以自摸、点炮、抢杠、被接请；
+ * - 请胡路径番更高，或根本不能标准成和 → `'qing'`：只能自摸声明请胡，
+ *   不能点炮（定稿 §5.4）。请胡路径基础就有 2 番，所以「标准形 0 / 1 番
+ *   的交叉手牌」仍归请胡，不会因为标准形而少收番。
+ *
+ * 同番取标准形：标准形可点炮 / 抢杠 / 接请，请胡番不会因此丢失，
+ * 也让「能标准成和的手牌不必只能请胡」这条口径在交叉处也成立。
  */
 export function evaluateHand(
   concealed: readonly number[],
@@ -107,17 +119,19 @@ export function evaluateHand(
   const terminal = hasTerminal(combined);
   const gou = countGou(combined);
 
-  // 请胡：5 对 + 1 张（无副露）
+  // 路径 1：请胡（5 对 + 1 张，无副露）
+  let qing: HandValue | null = null;
   if (melds.length === 0 && isQingHand(concealed)) {
     const items: FanItem[] = [];
     items.push({ id: 'qing', fan: BASE_FAN.qing });
     if (pure) items.push({ id: 'qingyise', fan: BASE_FAN.qingyise });
     if (!terminal) items.push({ id: 'duanyao', fan: ADD_FAN.duanyao });
     if (gou > 0) items.push({ id: 'gou', fan: gou * ADD_FAN.gou });
-    return { skeleton: 'qing', items, fan: fanSum(items) };
+    qing = { skeleton: 'qing', items, fan: fanSum(items) };
   }
 
-  let best: HandValue | null = null;
+  // 路径 2：标准 3 面子 + 将（多种拆法取番高）
+  let standard: HandValue | null = null;
   for (const d of decompsOf(concealed, melds.length)) {
     const items: FanItem[] = [];
     const pung = isAllPung(d);
@@ -131,9 +145,11 @@ export function evaluateHand(
     if (ka > 0) items.push({ id: 'yingka', fan: ka * ADD_FAN.yingka });
     if (gou > 0) items.push({ id: 'gou', fan: gou * ADD_FAN.gou });
     const v: HandValue = { skeleton: 'standard', items, fan: fanSum(items) };
-    if (!best || v.fan > best.fan) best = v;
+    if (!standard || v.fan > standard.fan) standard = v;
   }
-  return best;
+
+  if (standard && (!qing || standard.fan >= qing.fan)) return standard;
+  return qing;
 }
 
 /**
@@ -178,6 +194,16 @@ export function scoreWin(
 /** 0 番可以自摸，但不能点炮（定稿 Q7 只放开请胡接胡） */
 export function canRon(value: HandValue): boolean {
   return value.fan >= 1;
+}
+
+/**
+ * 可以「点炮 / 抢杠」的语义判断（弃牌窗口与抢杠窗口共用）。
+ *
+ * 必须中选标准形：请胡独占的手牌（`skeleton: 'qing'`，即不能标准成和、或请胡番
+ * 更高）只能自摸声明请胡，不能直接点炮（定稿 §5.4）；标准形还要过 0 番门槛。
+ */
+export function canClaimWin(value: HandValue | null): value is HandValue {
+  return !!value && value.skeleton === 'standard' && canRon(value);
 }
 
 /** 展示用：番型拆解文案（0 番的平胡也列出来） */

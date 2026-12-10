@@ -4,7 +4,7 @@ import { countKinds, kindOf, sortTiles } from '../../mahjong/tiles';
 import type { Tile } from '../../mahjong/tiles';
 import { dkgWaits, isQingWait, setsNeeded, totalOf } from './rules';
 import { createDkgTiles } from './tiles';
-import { canRon, evaluateHand, scoreOf, scoreWin } from './scoring';
+import { canClaimWin, evaluateHand, scoreOf, scoreWin } from './scoring';
 import type {
   DkgAction,
   DkgClaimOpt,
@@ -333,8 +333,10 @@ export function openClaims(state: DkgState, discarder: Seat, tile: Tile): void {
     w.required[s] = true;
     const opts: DkgClaimOpt[] = [];
     const v = winValue(state, p, tile, { selfDrawn: false, winKind: kind });
-    // 5 对 + 1 张只能请胡，不能直接点炮（定稿 §5.4）
-    if (v && v.skeleton === 'standard' && canRon(v) && allowedHu(p, v.fan)) opts.push('hu');
+    // 5 对 + 1 张只能请胡，不能直接点炮（定稿 §5.4）；但「5 对 + 1 张」同时是
+    // 标准和牌形且番更高（如带幺 3 番）时 `evaluateHand` 中选标准形，这里就可以点炮。
+    // 能否点炮由 `canClaimWin` 统一判断，不再逐处比对 skeleton 字面。
+    if (canClaimWin(v) && allowedHu(p, v.fan)) opts.push('hu');
     const n = countOfKind(p.hand, kind);
     if (n === 3 && state.wall.length > 0) opts.push('gang');
     // 定稿 Q5：报胡后不允许碰（但可以杠）
@@ -367,7 +369,7 @@ export function openRob(state: DkgState, seat: Seat, tile: Tile, timely: boolean
     if (p.won) continue;
     w.required[s] = true;
     const v = winValue(state, p, tile, { selfDrawn: false, winKind: kindOf(tile) });
-    if (v && v.skeleton === 'standard' && canRon(v) && allowedHu(p, v.fan)) {
+    if (canClaimWin(v) && allowedHu(p, v.fan)) {
       w.options[s] = ['hu', 'pass'];
       any = true;
     } else {
@@ -632,6 +634,7 @@ export function openQing(state: DkgState, seat: Seat, tile: Tile): void {
     }
     w.required[s] = true;
     const v = winValue(state, o, tile, { selfDrawn: false, winKind: kindOf(tile) });
+    // 接请：出手这张能让对方走标准形成和（含「5 对 + 1 张」的中选标准形）就必须接
     if (v && v.skeleton === 'standard') {
       // 能接就必须接，0 番也接（Q7）
       w.mustHu[s] = true;
@@ -684,7 +687,9 @@ export function visibleCounts(state: DkgState, viewer: Seat | null): number[] {
 /**
  * 查叫：未胡者的最小番（定稿 §5 口径「赔最小番」）。
  * 5 对（10 张）参与查叫但**不算听牌**（Q12），因此在枚举听牌前按口径直接剔除，
- * 不依赖「`evaluateHand` 先返回 `skeleton: 'qing'`」这种副作用。
+ * 不依赖 `evaluateHand` 返回的 `skeleton`（那只是「中选哪条路径」的标记）。
+ * 番数取 `evaluateHand`：交叉手牌（既是 5 对 + 1 单、也能标准成和）按两条路径
+ * 的番高者赔付，与他实战能赢的番一致。
  */
 export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
   const p = state.players[seat];
@@ -712,9 +717,9 @@ export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
     const c = [...counts];
     c[k]++;
     // 这里**不能**要求 `v.skeleton === 'standard'`：一手 11 张恰好「5 对 + 1 单」
-    // 的和牌在 `evaluateHand` 里会先走请胡分支（skeleton: 'qing'），但它同时也
-    // 是标准 3 面子 + 将，玩家照样能靠这张牌成和（走请胡声明），所以算听牌。
-    // 番数仍取 `evaluateHand`（他实际能拿到的番，即请胡番），保证查叫赔率不虚高。
+    // 的和牌同时可能也是标准 3 面子 + 将，玩家照样能靠这张牌成和，所以算听牌。
+    // 番数取 `evaluateHand` 的结果——它现在对两条路径（请胡 / 标准）都算番并取
+    // 番高者，因此这类手牌报的是他实际能拿到的番（如带幺 3 番，而不是请胡 2 番）。
     const v = evaluateHand(c, shapes, { selfDrawn: false, winKind: k });
     if (!v) continue;
     if (!best || v.fan < best.fan) best = { seat, kind: k, fan: v.fan, items: v.items };

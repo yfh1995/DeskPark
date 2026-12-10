@@ -76,6 +76,10 @@ export interface MeldShape {
 }
 
 export interface HandValue {
+  /**
+   * 中选的骨架：请胡形与标准形同时成立时填**番高那条**（同番取标准形）。
+   * 为 `'qing'` 表示只能自摸声明请胡、不能点炮（定稿 §5.4）。
+   */
   skeleton: 'standard' | 'qing';
   /** 牌型 + 与拆法相关的加番（断幺九、钩、硬卡），不含过程番 */
   items: FanItem[];

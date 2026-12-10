@@ -54,13 +54,14 @@ export function legalActions(state: DkgState, seat: Seat): DkgLegal | null {
   const qing = p.melds.length === 0 && isQingHand(counts);
   L.qing = qing;
 
-  if (!qing) {
-    const firstTurn = drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
-    if (drawn !== null || firstTurn) {
-      const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
-      // 0 番自摸合法；请胡手牌只能走请胡
-      L.hu = !!v && v.skeleton === 'standard';
-    }
+  // 自摸胡：不看是否请胡形——「5 对 + 1 张」与标准形可以同时成立（如带幺 3 番
+  // 的交叉手牌），此时 `evaluateHand` 中选标准形，自摸胡必须可用。真正只能请胡的
+  // 手牌由 `skeleton: 'qing'` 挡下（`evaluateHand` 已把请胡番更高的手牌归到请胡）。
+  const firstTurn = drawn === null && state.discards === 0 && state.claimsOrKongs === 0;
+  if (drawn !== null || firstTurn) {
+    const v = winValue(state, p, null, { selfDrawn: true, winKind: null });
+    // 0 番自摸合法；请胡独占的手牌只能走请胡
+    L.hu = !!v && v.skeleton === 'standard';
   }
 
   // 出牌：报胡后只能打摸上来的那张（定稿 Q5）
