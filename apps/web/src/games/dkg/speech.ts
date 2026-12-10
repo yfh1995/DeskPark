@@ -88,16 +88,25 @@ function build(
 /**
  * 事件 → 台词（纯函数）。
  * 口径对齐引擎 `log.ts` 的 `eventText`：碰 / 暗杠 / 直杠 / 补杠 / 胡 / 自摸 / 抢杠 / 请胡 / 报胡。
+ *
+ * 带不带牌名（用户 12-10 拍板）：
+ * - **碰 / 杠(暗直补) / 抢杠 只说动词，不带牌名** —— 「碰」0.57s 而不是「碰 + 二条」1.44s，
+ *   句子短了就更容易在 1 秒节拍内念完，也就更不会因为「还在播」而挡掉下一条。
+ * - 出牌只念牌名（早前拍板）。
+ * - 胡 / 自摸 / 请胡 / 报胡 仍按原口径（胡带亮出的牌名）。
+ * 音频包与 Web Speech 用同一份 `text`，两条路永远一致。
  * 「不报胡」不播；「胡」带上亮出的那张牌名（`DkgPlayerView.winTile` 是公开信息），
  * 但绝不提点炮者。
  */
 export function dkgSpeech(v: DKG.DkgView, e: DKG.DkgEvent): DkgSpeech | null {
   switch (e.type) {
     case 'peng':
-      return build({ clip: 'peng', text: '碰' }, tileSeg(e.kind), 'mid');
+      // 只念「碰」，不带牌名
+      return build({ clip: 'peng', text: '碰' }, null, 'mid');
     case 'gang': {
       const kong = e.kongType ?? 'an';
-      return build({ clip: KONG_CLIP[kong], text: KONG_TEXT[kong] }, tileSeg(e.kind), 'mid');
+      // 只念「暗杠 / 直杠 / 补杠」，不带牌名
+      return build({ clip: KONG_CLIP[kong], text: KONG_TEXT[kong] }, null, 'mid');
     }
     case 'hu': {
       const win = v.players[e.seat]?.winTile ?? null;
