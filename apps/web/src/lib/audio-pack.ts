@@ -32,7 +32,7 @@ export interface AudioPackStats {
 }
 
 let ctx: AudioContext | null = null;
-let buffers = new Map<string, AudioBuffer>();
+const buffers = new Map<string, AudioBuffer>();
 let loading: Promise<number> | null = null;
 let decodeMs = -1;
 let attempts = 0;
@@ -116,7 +116,11 @@ export function loadAudioPack(base: string, clips: readonly string[]): Promise<n
  * 返回这条播报排期后的总时长（ms）；0 表示播不了（没有 AudioContext /
  * clip 还没解码 / 解码失败），调用方据此降级到 Web Speech。
  */
-export function playAudioPack(clips: readonly string[], volume: number, onEnd?: () => void): number {
+export function playAudioPack(
+  clips: readonly string[],
+  volume: number,
+  onEnd?: () => void,
+): number {
   const ac = context();
   if (!ac || !clips.length) return 0;
   if (!audioPackReady(clips)) return 0;
