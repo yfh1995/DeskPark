@@ -504,3 +504,78 @@
     --top-h: 40px;
   }
 }
+
+/* ============ 伪横屏（iPhone 无全屏 API 的兜底，.table.is-pland） ============
+   只在 lib/rotate.ts 允许时出现：dkg + 竖屏 + 无 Fullscreen API + 非 standalone。
+   转前盒子 = 100dvh × 100dvw（390×844 竖持机 → 844×390），绕中心 rotate(90deg)
+   后视口投影正好是可视区，不裁边。transform 不改变 orientation 媒体查询与 vw/vh，
+   横向布局由 dkg.css 末尾的 .table.is-pland 覆盖块按轴换单位负责；本块只管外壳、
+   旋转盒之外的 toast、以及挂在物理轴上的面板高度。
+   ⚠ dkg.css 那份旋转态数值与它的「矮屏横屏」档（829–899 行）是有意重复的：
+   改横屏数值时两处必须同步。 */
+.table.is-pland {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: 100vh;
+  height: 100vw;
+  /* 必须用独立属性 rotate，不能写 transform: rotate(90deg)：lightningcss
+     （vite 8 生产压缩）为了把 translate 折进 inset 会把整条 translate 丢掉，
+     产物里只剩 transform，元素跑到屏幕外 = 整屏空白。 */
+  rotate: 90deg;
+  --top-h: 44px;
+  /* 换轴：rotate(90deg) 后内容的上/右/下/左 = 物理的 右/下/左/上 */
+  --safe-top: env(safe-area-inset-right, 0px);
+  --safe-right: env(safe-area-inset-bottom, 0px);
+  --safe-bottom: env(safe-area-inset-left, 0px);
+  --safe-left: env(safe-area-inset-top, 0px);
+}
+@supports (height: 100dvh) {
+  .table.is-pland {
+    width: 100dvh;
+    height: 100dvw;
+  }
+}
+/* 竖屏的 34px + gap:0 是为窄屏标题省宽度；转出来的盒子有 844px，恢复常规触控尺寸 */
+.table.is-pland[data-game='dkg'] .table__top-right {
+  gap: 2px;
+}
+.table.is-pland[data-game='dkg'] .table__top .iconbtn {
+  width: 38px;
+  height: 38px;
+}
+
+/* toast 宿主在 .table 之外（App.tsx 的 <ToastHost />），不跟着转就会侧倒 */
+:root[data-rot='pl'] .toasts {
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  width: 100vh;
+  height: 100vw;
+  rotate: 90deg; /* 独立属性，理由同 .table.is-pland：transform 会连带吞掉 translate */
+  padding-top: calc(14px + env(safe-area-inset-right, 0px));
+  justify-content: flex-start;
+}
+@supports (height: 100dvh) {
+  :root[data-rot='pl'] .toasts {
+    width: 100dvh;
+    height: 100dvw;
+  }
+}
+
+/* 面板在 .table 内，transform 已让它成为 fixed 包含块（backdrop 铺满旋转盒）；
+   只有 max-height 还挂在物理 844 高上，不换会被撑成两倍宽，居中显示 */
+.table.is-pland .sheet {
+  max-height: min(86vw, 760px);
+  width: min(520px, 100%);
+}
+@supports (height: 100dvh) {
+  .table.is-pland .sheet {
+    max-height: min(86dvw, 760px);
+  }
+}
+.table.is-pland .sheet-backdrop {
+  align-items: center;
+  padding: 12px;
+}
