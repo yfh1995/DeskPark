@@ -254,9 +254,16 @@
 .dkg-compass {
   grid-area: cp;
   position: relative;
-  /* 去掉 74px 硬底：矮屏随视口缩小，避免把牌桌顶出操作行 */
-  width: clamp(52px, 19vh, 74px);
-  height: clamp(52px, 19vh, 74px);
+  /* 中央这一小块要同时放下居中的「余牌 + 数字」和贴四边的东南西北：
+     两块在 52–74px 的老尺寸下必然相交（余牌块 ~38px 高、方向标 ~20px 高，
+     竖排各占 58px，横排各占 75px）。因此按「十字安全带」反推最小边长：
+     上下 = 边距 3 + 风标 14 + 余牌 37 + 风标 14 + 边距 3 ≈ 71px，
+     左右 = 边距 3 + 风标 18 + 余牌数字宽 34 + 风标 18 + 边距 3 ≈ 76px，
+     取 82px 起、92px 封顶（六档视口实测各向净空 ≥3px，牌河未被压缩）。
+     尺寸收敛到 --cp，余牌数字跟着它缩放，避免再次出现「框小了字没小」。 */
+  --cp: clamp(82px, 20vh, 92px);
+  width: var(--cp);
+  height: var(--cp);
   border-radius: 16px;
   background:
     radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.08), transparent 70%),
@@ -275,11 +282,15 @@
 }
 .dkg-wall small {
   font-size: 11px;
+  line-height: 1;
   color: var(--felt-ink-3);
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 .dkg-wall b {
-  font-size: max(24px, calc(var(--rw) * 1.25));
+  /* 跟 compass 边长缩放，18px 是六档里 82px 框的下限值（0.29 × 82 ≈ 23.8），
+     大屏 92px 框给到 26px 封顶，比旧的 max(24px, …) 只大不小 */
+  font-size: clamp(18px, calc(var(--cp) * 0.29), 26px);
+  line-height: 1;
   font-weight: 650;
   color: var(--felt-ink);
 }
@@ -287,9 +298,11 @@
   position: absolute;
   font-family: var(--font-display);
   font-size: 12px;
+  line-height: 1;
   font-weight: 700;
   color: var(--felt-ink-3);
-  padding: 1px 5px;
+  /* 水平内边距 5 → 3px：整块 18×14，左右两侧才给中间的余牌数字让出净空 */
+  padding: 1px 3px;
   border-radius: 6px;
   transition:
     background 0.2s,
@@ -926,10 +939,8 @@
   .dkg-river.is-right {
     width: 100%;
   }
-  .dkg-compass {
-    width: clamp(48px, 16vh, 74px);
-    height: clamp(48px, 16vh, 74px);
-  }
+  /* 竖屏不再单独压 compass：20vh 在竖屏手机上早已超过 92px 上限，
+     押到 82px 以下会重新压到余牌与方向标（见 .dkg-compass 注释） */
   .dkg-act {
     flex-direction: column;
     gap: 4px;
@@ -972,8 +983,7 @@
     --rw: clamp(15px, min(2.45vw, 4.4dvh), 26px);
   }
   .dkg-compass {
-    width: clamp(52px, 19dvh, 74px);
-    height: clamp(52px, 19dvh, 74px);
+    --cp: clamp(82px, 20dvh, 92px);
   }
   @media (orientation: landscape) and (max-height: 500px) {
     .dkg-board {
@@ -989,9 +999,6 @@
     .dkg-board {
       --rw: clamp(14px, min(2.25vw, 4.4dvh), 26px);
     }
-    .dkg-compass {
-      width: clamp(48px, 16dvh, 74px);
-      height: clamp(48px, 16dvh, 74px);
-    }
+    /* 竖屏沿用 20dvh 的 compass：手机上（780/844 高）本来就会顶到 92px 上限 */
   }
 }
