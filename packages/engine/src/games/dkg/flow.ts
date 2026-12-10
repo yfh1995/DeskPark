@@ -696,6 +696,7 @@ export function visibleCounts(state: DkgState, viewer: Seat | null): number[] {
  * 不依赖 `evaluateHand` 返回的 `skeleton`（那只是「最优展示路径」的标记）。
  * 番数取 `evaluateHand` 的 `fan`（两条路径的番高者）：交叉手牌（既是 5 对 + 1 单、
  * 也能标准成和）报的是他实际能赢到的番，不会再被请胡分支压到 2 番。
+ * 死叫（某门全场可见 4 张）不影响判听：只要牌形是听的就算听（用户 12-10 拍板 A）。
  */
 export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
   const p = state.players[seat];
@@ -716,10 +717,12 @@ export function tingMinFan(state: DkgState, seat: Seat): TingEntry | null {
   const counts = countKinds(hand);
   if (isQingWait(counts, melds)) return null; // Q12：5 对不算听牌
   const shapes = meldShapes(p);
-  const visible = visibleCounts(state, seat);
   let best: TingEntry | null = null;
   for (const k of dkgWaits(counts, melds)) {
-    if (visible[k] >= 4) continue; // 死叫不算
+    // 死叫（该门全场可见 4 张）**照样算听**，按牌形判听：用户 12-10 拍板 A
+    // ——「死叫也算听牌，按牌形判听，不赔」。所以这里不再过滤可见张数；
+    // `visibleCounts` 只剩「机器人出牌决策的活听数」（bot.ts）与界面展示两处用途，
+    // 和查叫是两件事，不要混。
     const c = [...counts];
     c[k]++;
     // 这里**不能**要求 `v.skeleton === 'standard'`：一手 11 张恰好「5 对 + 1 单」
