@@ -7,18 +7,20 @@ import { settings } from './store';
  * 缺失 / 解码失败时才降级到这里，两者都不可用时静默——任何一步都不抛错、不弹窗。
  *
  * 防拖沓的硬约束（1 秒节拍下多条事件容易叠成一串）：
- * - 队列上限 2 条，超出的低优先级词条直接丢；
- * - 优先级 discard < 碰/杠 < 胡/自摸/抢杠/请胡；低优先级遇到正在播报的高优先级直接丢弃；
- * - high 抢断正在播报的 discard（low）；
+ * - **最新一条永远优先**：新词条到就掐掉正在播的、清空队列，队列上限 1 条，
+ *   任何时刻都不积压（快节奏下被丢的永远是旧的那条，新事件一定会开口）；
  * - 同座位 300ms 内的重复词条合并（同文丢、异文替换，避免一个座位连报两遍）；
  * - `onend` + 8 秒看门狗复位，任何浏览器卡死都不会把队列锁死。
+ *
+ * 旧口径是「队列上限 2 + 低优先级遇到高优先级直接丢 + 只有高优先级才抢断」，
+ * 在 250ms 连刷时会把新词条排队等上一句念完，实测越播越落后（最大积压 2 条、
+ * 出口时刻落后事件 150ms 以上）。用户要的是"跟上"，不是"一句不落"，故改成抢占口径。
  */
 
 export type SpeechPriority = 'low' | 'mid' | 'high';
 
-const RANK: Record<SpeechPriority, number> = { low: 0, mid: 1, high: 2 };
-/** 队列上限：再多就是给 1 秒节拍添堵 */
-const MAX_QUEUE = 2;
+/** 队列上限：只留最新一条，多一条就是给 1 秒节拍添堵 */
+const MAX_QUEUE = 1;
 /** 一句话最多占 8 秒，超时就复位（某些 WebView 的 onend 会丢） */
 const WATCHDOG_MS = 8000;
 /** 同座位合并窗口 */
@@ -244,19 +246,11 @@ export function speak(
   lastText = line;
   lastAt = now;
 
-  const rank = RANK[priority];
-  if (current) {
-    const cur = RANK[current.priority];
-    if (rank < cur) return; // 低优先级遇到正在播报的高优先级：直接丢弃
-    if (cur < rank) preempt(synth); // high 抢断正在播报的 discard；mid 抢断更低的
-  }
-
-  if (queue.length >= MAX_QUEUE) {
-    const weak = queue.findIndex((q) => RANK[q.priority] < rank);
-    if (weak < 0) return; // 队列里都是同级或更高：丢掉新词条
-    queue.splice(weak, 1);
-  }
-  queue.push({ text: line, priority, seat, rate: opts.rate, volume: opts.volume });
+  // 最新一条永远优先：正在播的直接掐掉，队列清空——不做"等上一条念完"的排队。
+  // 1 秒节拍下正常一句 ≈0.7s，落不到这里；只有连刷（快节奏出牌、窗口期连点）才抢占，
+  // 那时用户要的是"跟上"，被丢的只能是旧的那条。
+  if (current) preempt(synth);
+  queue = [{ text: line, priority, seat, rate: opts.rate, volume: opts.volume }].slice(-MAX_QUEUE);
   pump();
 }
 
