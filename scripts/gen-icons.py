@@ -32,6 +32,10 @@ TILE_EDGE = (0xC9, 0xBC, 0xA0)  # 牌面描边（压暗的米色）
 TILE = (0xF5, 0xEF, 0xE1)  # 米白牌面
 ROOF = (0x24, 0x63, 0x50)  # 亭檐青墨（比底色亮一档，小尺寸下不与底板糊在一起）
 RED = (0xC0, 0x39, 0x2B)  # 朱红「中」
+# apple-touch-icon 的满铺底色：与 manifest 的 theme_color（牌桌主色）一致。
+# iOS 会把透明像素填成黑/白角，所以主屏幕图标必须整幅不透明、且不带自带圆角。
+BG_OPAQUE = (0x1F, 0x5C, 0x4F)
+TOUCH_ICON_SIZE = 180  # iOS 主屏幕图标的标准尺寸（index.html 的 sizes="180x180"）
 
 # ---------------------------------------------------------------- 距离场（归一化坐标）
 
@@ -102,8 +106,16 @@ def coverage(sd: float, aa: float) -> float:
     return 0.5 - sd / (2.0 * aa)
 
 
-def sample_color(u: float, v: float) -> tuple[float, float, float, float]:
-    """返回 (r,g,b,a)，已按图层合成，通道 0..1。"""
+def sample_color(
+    u: float, v: float, base: tuple[int, int, int] | None = None
+) -> tuple[float, float, float, float]:
+    """返回 (r,g,b,a)，已按图层合成，通道 0..1。
+
+    `base=None`（favicon 路径）：画圆角底板，四角自然透明。
+    `base=(r,g,b)`（apple-touch-icon 路径）：底色铺满整块画布、不画圆角底板，
+    alpha 恒为 1 —— iOS 会用自己的圆角遮罩裁切，图标自带圆角会被二次裁切，
+    透明角还会被填成黑色。图层 2..5 的视觉与 favicon 完全一致。
+    """
     r = g = b = a = 0.0
 
     def blend(color, alpha):
@@ -118,8 +130,12 @@ def sample_color(u: float, v: float) -> tuple[float, float, float, float]:
         b = b * (1 - alpha) + (cb / 255.0) * alpha
         a = a * (1 - alpha) + alpha
 
-    # 1. 圆角底板（几乎满幅，留一点内边距让图标在桌面上不顶边）
-    blend(BG, coverage(sd_round_rect(u, v, 0.5, 0.5, 0.478, 0.478, 0.205), 0.012))
+    if base is None:
+        # 1. 圆角底板（几乎满幅，留一点内边距让图标在桌面上不顶边）
+        blend(BG, coverage(sd_round_rect(u, v, 0.5, 0.5, 0.478, 0.478, 0.205), 0.012))
+    else:
+        # 1'. 满铺不透明底色：没有圆角、没有内边距，整块画布都是它
+        blend(base, 1.0)
     # 2. 牌面描边（比牌面大一圈）
     blend(TILE_EDGE, coverage(sd_round_rect(u, v, 0.5, 0.5, (PLATE[2] - PLATE[0]) / 2 + 0.010,
                                          (PLATE[3] - PLATE[1]) / 2 + 0.010, PLATE_R + 0.008), 0.010))
@@ -136,8 +152,12 @@ def sample_color(u: float, v: float) -> tuple[float, float, float, float]:
     return r, g, b, a
 
 
-def render(size: int) -> bytes:
-    """渲染 size 的 RGBA 像素（4x 超采样后按块平均）。"""
+def render(size: int, base: tuple[int, int, int] | None = None) -> bytes:
+    """渲染 size 的 RGBA 像素（4x 超采样后按块平均）。
+
+    `base` 透传给 `sample_color`：None = favicon 的圆角透明图；
+    给定底色 = apple-touch-icon 的满铺不透明图（alpha 全 255）。
+    """
     n = size * SS
     acc = [0.0] * (n * n * 4)  # 预乘累积：r,g,b,a
     inv = 1.0 / n
@@ -146,10 +166,11 @@ def render(size: int) -> bytes:
         row = y * n * 4
         for x in range(n):
             u = (x + 0.5) * inv
-            # 主体粗略预筛：底板之外直接跳过（省掉大量距离场计算）
-            if u < 0.010 or u > 0.990 or v < 0.010 or v > 0.990:
+            # 主体粗略预筛：底板之外直接跳过（省掉大量距离场计算）。
+            # 不透明导出必须整幅铺底，不能跳过——跳过就是透明黑角。
+            if base is None and (u < 0.010 or u > 0.990 or v < 0.010 or v > 0.990):
                 continue
-            r, g, b, a = sample_color(u, v)
+            r, g, b, a = sample_color(u, v, base)
             i = row + x * 4
             acc[i] = r * a
             acc[i + 1] = g * a
@@ -162,9 +183,9 @@ def render(size: int) -> bytes:
         for x in range(size):
             ar = ag = ab = aa = 0.0
             for sy in range(SS):
-                base = ((y * SS + sy) * n + x * SS) * 4
+                start = ((y * SS + sy) * n + x * SS) * 4
                 for sx in range(SS):
-                    i = base + sx * 4
+                    i = start + sx * 4
                     ar += acc[i]
                     ag += acc[i + 1]
                     ab += acc[i + 2]
@@ -182,6 +203,70 @@ def render(size: int) -> bytes:
             out[o + 2] = int(max(0.0, min(1.0, bb)) * 255 + 0.5)
             out[o + 3] = int(max(0.0, min(1.0, alpha)) * 255 + 0.5)
     return bytes(out)
+
+
+def render_opaque(size: int, base: tuple[int, int, int] = BG_OPAQUE) -> bytes:
+    """渲染给 iOS 主屏幕用的不透明图标：底色满铺、无圆角、alpha 恒 255。
+
+    与 `render()` 的区别只有底座：不画圆角底板，改成整块画布铺 `base`，
+    牌面/亭檐/「中」的视觉完全一致（favicon 继续用 `render()`）。
+    """
+    return render(size, base)
+
+
+def verify_opaque_png(path: str, size: int, base: tuple[int, int, int] = BG_OPAQUE) -> None:
+    """解析刚写出的 PNG，断言「四角不透明且等于底色、全图 alpha 恒 255、尺寸正确」。
+
+    自证用：iOS 对透明像素填黑角，这一条不成立主屏幕图标就是坏的。
+    只支持本脚本自己写的 filter type 0（无滤波），够用且无需 Pillow。
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "不是 PNG"
+    pos = 8
+    idat = bytearray()
+    width = height = depth = ctype = -1
+    while pos < len(data):
+        (length,) = struct.unpack(">I", data[pos:pos + 4])
+        kind = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, ctype = struct.unpack(">IIBB", body[:10])
+            assert depth == 8, f"位深 {depth} != 8"
+            assert ctype in (2, 6), f"colortype {ctype} 不支持（需要 2 或 6）"
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+        pos += 12 + length
+
+    channels = 4 if ctype == 6 else 3
+    stride = width * channels
+    raw = zlib.decompress(bytes(idat))
+    pixels = bytearray(width * height * channels)
+    for y in range(height):
+        start = y * (stride + 1)
+        assert raw[start] == 0, f"第 {y} 行 filter type {raw[start]} != 0"
+        pixels[y * stride:(y + 1) * stride] = raw[start + 1:start + 1 + stride]
+
+    def rgba(x: int, y: int) -> tuple[int, ...]:
+        o = (y * width + x) * channels
+        px = tuple(pixels[o:o + channels])
+        return px + (255,) if channels == 3 else px
+
+    assert (width, height) == (size, size), f"尺寸 {width}x{height} != {size}x{size}"
+    corners = [rgba(0, 0), rgba(width - 1, 0), rgba(0, width - 1), rgba(width - 1, height - 1)]
+    for c in corners:
+        assert c[3] == 255, f"角像素透明：{c}"
+        assert c[:3] == base, f"角像素底色不对：{c[:3]} != {base}"
+    if channels == 4:
+        min_alpha = min(pixels[3::4])
+        assert min_alpha == 255, f"存在半透明像素：min(alpha)={min_alpha}"
+    else:
+        min_alpha = 255
+    print(f"    corners: {tuple(corners[0])} ×4  ({width}x{height})")
+    print(f"    min alpha over all pixels: {min_alpha}")
+    print(f"    size: {width}x{height} colortype: {ctype}")
 
 
 def write_png(path: str, size: int, rgba: bytes) -> None:
@@ -226,6 +311,13 @@ def main() -> int:
         if size not in cache:
             cache[size] = render(size)
         write_png(path, size, cache[size])
+
+    # iOS「添加到主屏幕」图标：必须不透明、不带圆角（圆角由 iOS 遮罩负责）。
+    # 引用它的地方是 apps/web/index.html 的 <link rel="apple-touch-icon" sizes="180x180">。
+    touch_icon = os.path.join(root, "apps", "web", "public", "apple-touch-icon.png")
+    print("生成 apple-touch-icon（不透明，无圆角）：")
+    write_png(touch_icon, TOUCH_ICON_SIZE, render_opaque(TOUCH_ICON_SIZE))
+    verify_opaque_png(touch_icon, TOUCH_ICON_SIZE)
     print("完成。")
     return 0
 
