@@ -520,7 +520,10 @@
   translate: -50% -50%;
   width: 100vh;
   height: 100vw;
-  transform: rotate(90deg);
+  /* 必须用独立属性 rotate，不能写 transform: rotate(90deg)：lightningcss
+     （vite 8 生产压缩）为了把 translate 折进 inset 会把整条 translate 丢掉，
+     产物里只剩 transform，元素跑到屏幕外 = 整屏空白。 */
+  rotate: 90deg;
   --top-h: 44px;
   /* 换轴：rotate(90deg) 后内容的上/右/下/左 = 物理的 右/下/左/上 */
   --safe-top: env(safe-area-inset-right, 0px);
@@ -550,7 +553,7 @@
   translate: -50% -50%;
   width: 100vh;
   height: 100vw;
-  transform: rotate(90deg);
+  rotate: 90deg; /* 独立属性，理由同 .table.is-pland：transform 会连带吞掉 translate */
   padding-top: calc(14px + env(safe-area-inset-right, 0px));
   justify-content: flex-start;
 }
